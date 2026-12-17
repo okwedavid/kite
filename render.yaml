@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: kite-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    healthCheckPath: /api/v1/ready
+    envVars:
+      - key: PORT
+        value: '8000'
+      - key: KITE_DEMO
+        value: 'false'
+      - key: KITE_INGESTION_INTERVAL
+        value: '1800'
+      - key: KITE_CORS_ORIGINS
+        sync: false
+      - key: KITE_ADMIN_TOKEN
+        generateValue: true
+  - type: web
+    name: kite-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: NODE_VERSION
+        value: '22.13.1'
+      - key: VITE_API_ORIGIN
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

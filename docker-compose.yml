@@ -1,0 +1,35 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      KITE_DATABASE_URL: sqlite:////data/kite.db
+      KITE_DEMO: ${KITE_DEMO:-false}
+      KITE_ADMIN_TOKEN: ${KITE_ADMIN_TOKEN:-}
+      KITE_INGESTION_INTERVAL: ${KITE_INGESTION_INTERVAL:-0}
+      KITE_AREA: ${KITE_AREA:-Port Harcourt}
+      KITE_LAT: ${KITE_LAT:-4.81}
+      KITE_LON: ${KITE_LON:-7.02}
+      KITE_RADIUS_M: ${KITE_RADIUS_M:-6000}
+      KITE_REPORT_LIMIT: ${KITE_REPORT_LIMIT:-5}
+      KITE_MAX_BODY_BYTES: ${KITE_MAX_BODY_BYTES:-32768}
+      KITE_CLASSIFICATION_THRESHOLD: ${KITE_CLASSIFICATION_THRESHOLD:-0.60}
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, '8000', --proxy-headers, '--forwarded-allow-ips=*']
+    volumes:
+      - kite-data:/data
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=3)"]
+      start_period: 20s
+      interval: 15s
+      timeout: 5s
+      retries: 4
+  frontend:
+    build: ./frontend
+    environment:
+      KITE_API_TARGET: http://backend:8000
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:8080:80'
+volumes:
+  kite-data:

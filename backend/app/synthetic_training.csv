@@ -1,0 +1,49 @@
+text,category,synthetic
+bus detour route closure,mobility,true
+train delay platform change,mobility,true
+traffic congestion blocks junction,mobility,true
+tram timetable suspension,mobility,true
+commuter rail stalled crossing,mobility,true
+metro station temporarily closed,mobility,true
+highway lane restrictions,mobility,true
+ferry passenger schedule disrupted,mobility,true
+fire crews respond to smoke,safety,true
+hazard advisory for falling debris,safety,true
+evacuation warning after building fire,safety,true
+rescue teams cordon off building,safety,true
+emergency crews assess structural hazard,safety,true
+residents report sparking utility pole,safety,true
+public warning for damaged scaffolding,safety,true
+municipal patrol secures unsafe site,safety,true
+clinic treatment waiting times increase,health,true
+hospital patient ward capacity,health,true
+pharmacy vaccination appointment delays,health,true
+medical triage centre opens,health,true
+public health screening rescheduled,health,true
+ambulance handover queue at emergency department,health,true
+community doctors offer consultations,health,true
+maternity unit appointment backlog,health,true
+water outage affects homes,services,true
+municipal waste collection interrupted,services,true
+power utility restores supply,services,true
+broadband internet connection outage,services,true
+public library service changes,services,true
+sewage maintenance on residential street,services,true
+neighborhood electricity blackout,services,true
+water company reports low pressure,services,true
+freight depot delivery backlog,logistics,true
+warehouse shipment dispatch delayed,logistics,true
+cargo loading terminal congestion,logistics,true
+distribution hub package sorting interrupted,logistics,true
+carrier reroutes commercial consignments,logistics,true
+container inventory awaiting transport,logistics,true
+postal parcels caught in sorting backlog,logistics,true
+supplier delivery schedule postponed,logistics,true
+festival announces exhibition schedule,other,true
+local art show opens to visitors,other,true
+community survey seeks volunteers,other,true
+museum publishes seasonal programme,other,true
+cultural group launches photography project,other,true
+school shares annual reading list,other,true
+council posts public meeting agenda,other,true
+neighborhood association publishes newsletter,other,true
