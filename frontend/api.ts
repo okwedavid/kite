@@ -21,12 +21,20 @@ export function queryString(values: Record<string, string | number>) {
   const query = search.toString()
   return query ? `?${query}` : ''
 }
-async function apiResponse<T>(path: string, options: RequestInit = {}): Promise<{ data: T; headers: Headers }> {
+function apiOrigin() {
+  const configured = String(import.meta.env.VITE_API_ORIGIN ?? '').trim()
+  const url = new URL(configured || window.location.origin)
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('The API must use an HTTPS origin or a local development origin.')
+  }
+  return configured ? url.origin : ''
+}
+async function apiFetch(path: string, options: RequestInit, accept: string): Promise<Response> {
   const headers = new Headers(options.headers)
-  headers.set('Accept', 'application/json')
+  headers.set('Accept', accept)
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  const origin = String(import.meta.env.VITE_API_ORIGIN ?? '').trim().replace(/\/+$/, '')
-  const response = await fetch(`${origin}/api/v1${path}`, { ...options, headers })
+  const response = await fetch(`${apiOrigin()}/api/v1${path}`, { ...options, headers, ...(headers.has('Authorization') ? { redirect: 'error', cache: 'no-store', credentials: 'omit' } as const : {}) })
   if (!response.ok) {
     const body = asRecord(await response.json().catch(() => null))
     const validation = Array.isArray(body.detail) ? body.detail.map(item => {
@@ -37,7 +45,38 @@ async function apiResponse<T>(path: string, options: RequestInit = {}): Promise<
     }).filter(Boolean).join('; ') : ''
     throw new Error(validation || label(body.detail ?? body.message, `Request failed (${response.status}). Please try again.`))
   }
+  return response
+}
+async function apiResponse<T>(path: string, options: RequestInit = {}): Promise<{ data: T; headers: Headers }> {
+  const response = await apiFetch(path, options, 'application/json')
   return { data: response.status === 204 ? undefined as T : await response.json() as T, headers: response.headers }
+}
+export async function apiStream<T>(path: string, options: RequestInit, onDelta: (text: string) => void): Promise<T> {
+  const response = await apiFetch(path, options, 'application/x-ndjson')
+  if (!response.body) throw new Error('No answer was received. Please try again.')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true })
+      let newline: number
+      while ((newline = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, newline).trim()
+        buffer = buffer.slice(newline + 1)
+        if (!line) continue
+        const event = asRecord(JSON.parse(line))
+        if (event.type === 'delta' && typeof event.text === 'string') onDelta(event.text)
+        if (event.type === 'complete' && event.message != null) return event.message as T
+        if (event.type === 'error') throw new Error(label(event.message, 'Could not get an answer. Please try again.'))
+      }
+      if (done) throw new Error('The answer was interrupted. Please try again.')
+    }
+  } finally {
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
 }
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return (await apiResponse<T>(path, options)).data

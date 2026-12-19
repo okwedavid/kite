@@ -1,3 +1,6 @@
+import json
+import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -7,8 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from app import chat
 from app.config import Settings
-from app.db import Brief, Database, Signal, SimulationRun
+from app.db import Brief, Conversation, ConversationTurn, Database, Signal, SimulationRun
 from app.fixtures import LAT, LON
 from app.main import create_app
 
@@ -81,6 +85,21 @@ def test_chat_search_ranking_boundaries_visibility_and_latest(tmp_path: Path) ->
         assert result == client.post(CHAT, json=query).json()
         assert [ref["signal_id"] for ref in result["citations"]] == ["match", "description"]
         assert result["citations"][0]["url"] == "https://example.com/match"
+        (block,) = result["blocks"]
+        assert block["type"] == "signals" and block["title"]
+        assert [item["id"] for item in block["items"]] == ["match", "description"]
+        item = block["items"][0]
+        assert item == {
+            "id": "match",
+            "title": result["citations"][0]["label"],
+            "location": "Pórt-Harcourt",
+            "observed_at": item["observed_at"],
+            "source": "gdelt",
+            "source_url": "https://example.com/match",
+            "status": "UNVERIFIED",
+            "category": "mobility",
+        }
+        assert datetime.fromisoformat(item["observed_at"]).tzinfo == UTC
         assert "Flooded roads closed" in result["answer"] and "unverified" in result["answer"]
         latest = client.post(CHAT, json={"question": "What are the LATEST incidents?"}).json()
         assert len(latest["citations"]) == 4
@@ -230,3 +249,150 @@ def test_chat_reads_stored_runs_and_hides_demo_context(tmp_path: Path) -> None:
         ).json()
         assert not result["citations"] and "no longer visible" in result["answer"]
     db.engine.dispose()
+
+
+CONVERSATION = f"{PREFIX}/conversation"
+CHAT_STREAM = f"{CHAT}/stream"
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def read_stream(
+    client: TestClient, route: str, payload: dict[str, str], **kwargs: Any
+) -> list[Any]:
+    with client.stream("POST", route, json=payload, **kwargs) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].split(";")[0] == "application/x-ndjson"
+        assert response.headers["cache-control"] == "no-store"
+        return [json.loads(line) for line in response.iter_lines()]
+
+
+def completed(events: list[Any]) -> Any:
+    assert events[-1]["type"] == "complete"
+    assert events[:-1] and all(event["type"] == "delta" for event in events[:-1])
+    message = events[-1]["message"]
+    assert "".join(event["text"] for event in events[:-1]) == message["reply"]["answer"]
+    assert datetime.fromisoformat(message["created_at"]).tzinfo == UTC
+    return message
+
+
+def test_conversation_persists_and_isolates_tokens(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'conversations.db'}"
+    db = Database(url)
+    db.create()
+    with db.session() as session:
+        session.add(signal("live", "Public transit report", 1))
+        session.commit()
+    token, other_token, admin_token = (secrets.token_hex(32) for _ in range(3))
+    headers = bearer(token)
+    settings = Settings(database_url=url, admin_token=admin_token)
+    payload = {"id": "turn-1", "question": "Latest signals?"}
+    with TestClient(create_app(settings)) as client:
+        for invalid in ({}, bearer(token.upper()), bearer(token[:-1]), bearer(admin_token)):
+            assert client.get(CONVERSATION, headers=invalid).status_code == 401
+            assert client.post(CONVERSATION, headers=invalid, json=payload).status_code == 401
+        assert (
+            client.patch(f"{PREFIX}/reports/missing", headers=headers, json={}).status_code == 401
+        )
+        empty = client.get(CONVERSATION, headers=headers)
+        assert empty.json() == {"messages": []} and empty.headers["cache-control"] == "no-store"
+        ephemeral = {"question": "Details?", "signal_id": "live"}
+        temporary = completed(read_stream(client, CHAT_STREAM, ephemeral))
+        assert temporary["reply"] == client.post(CHAT, json=ephemeral).json()
+        assert temporary["context"] == {"signal_id": "live"}
+        with db.session() as session:
+            assert session.scalar(select(func.count()).select_from(Conversation)) == 0
+            assert session.scalar(select(func.count()).select_from(ConversationTurn)) == 0
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(
+                executor.map(
+                    lambda _: read_stream(client, CONVERSATION, payload, headers=headers), range(2)
+                )
+            )
+        first, duplicate = map(completed, results)
+        assert first == duplicate
+        assert first["id"] == payload["id"] and first["question"] == payload["question"]
+        assert client.get(CONVERSATION, headers=bearer(other_token)).json() == {"messages": []}
+        other = completed(
+            read_stream(
+                client,
+                CONVERSATION,
+                {**payload, "question": "Earthquakes?"},
+                headers=bearer(other_token),
+            )
+        )
+        assert other["reply"] != first["reply"]
+    with TestClient(create_app(settings)) as client:
+        assert client.get(CONVERSATION, headers=headers).json() == {"messages": [first]}
+        assert client.get(CONVERSATION, headers=bearer(other_token)).json() == {"messages": [other]}
+        assert completed(read_stream(client, CONVERSATION, payload, headers=headers)) == first
+        assert (
+            read_stream(
+                client, CONVERSATION, {**payload, "question": "Different"}, headers=headers
+            )[0]["type"]
+            == "error"
+        )
+        follow_up = completed(
+            read_stream(
+                client, CONVERSATION, {"id": "turn-2", "question": "Tell me more"}, headers=headers
+            )
+        )
+        assert follow_up["context"] == {"signal_id": "live"}
+        assert follow_up["reply"]["citations"][0]["signal_id"] == "live"
+    with db.session() as session:
+        keys = list(session.scalars(select(Conversation.token_hash)))
+        assert len(keys) == 2 and token not in keys and other_token not in keys
+        assert session.scalar(select(func.count()).select_from(ConversationTurn)) == 3
+    db.engine.dispose()
+
+
+def test_conversation_turn_errors_recover_and_history_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat, "HISTORY_LIMIT", 2)
+    settings = Settings(database_url=f"sqlite:///{tmp_path / 'bounded.db'}")
+    headers = bearer(secrets.token_hex(32))
+    first = {"id": "1", "question": "Latest signals?"}
+    with TestClient(create_app(settings)) as client:
+        assert read_stream(
+            client, CONVERSATION, {**first, "signal_id": "missing"}, headers=headers
+        ) == [{"type": "error", "message": "Signal not found"}]
+        assert read_stream(
+            client, CHAT_STREAM, {"question": "Details?", "signal_id": "missing"}
+        ) == [{"type": "error", "message": "Signal not found"}]
+        assert client.get(CONVERSATION, headers=headers).json() == {"messages": []}
+        for identifier in ("1", "2", "3"):
+            completed(
+                read_stream(client, CONVERSATION, {**first, "id": identifier}, headers=headers)
+            )
+        assert read_stream(client, CONVERSATION, first, headers=headers)[0]["type"] == "error"
+        assert [
+            message["id"]
+            for message in client.get(CONVERSATION, headers=headers).json()["messages"]
+        ] == ["2", "3"]
+
+
+def test_conversation_demo_history_does_not_leak_into_live(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'demo-conversation.db'}"
+    headers = bearer(secrets.token_hex(32))
+    payload = {"id": "demo", "question": "demo-mobility-0"}
+    with TestClient(create_app(Settings(database_url=url, demo=True))) as client:
+        message = completed(read_stream(client, CONVERSATION, payload, headers=headers))
+        item = message["reply"]["blocks"][0]["items"][0]
+        assert item["id"] == "demo-mobility-0" and item["title"].startswith("Synthetic — ")
+        assert client.get(CONVERSATION, headers=headers).json() == {"messages": [message]}
+    with TestClient(create_app(Settings(database_url=url))) as client:
+        assert client.get(CONVERSATION, headers=headers).json() == {"messages": []}
+        assert read_stream(client, CONVERSATION, payload, headers=headers)[0]["type"] == "error"
+        rejected = {"id": "live", "question": "Details?", "signal_id": "demo-mobility-0"}
+        assert read_stream(client, CONVERSATION, rejected, headers=headers) == [
+            {"type": "error", "message": "Signal not found"}
+        ]
+        follow_up = completed(
+            read_stream(
+                client, CONVERSATION, {"id": "live", "question": "Tell me more"}, headers=headers
+            )
+        )
+        assert follow_up["context"] == {} and follow_up["reply"]["blocks"] == []

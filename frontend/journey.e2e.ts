@@ -9,6 +9,9 @@ test('ask cited questions, investigate a map observation, and submit a report on
   await page.setViewportSize({ width: 390, height: 844 })
   await page.route('https://tile.openstreetmap.org/**', route => route.abort())
   let report: Record<string, unknown> | undefined
+  const history = new Map<string, unknown>()
+  let bearer: string | undefined
+  let interruptedId: string | undefined
   await page.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname.slice('/api/v1'.length)
@@ -16,17 +19,36 @@ test('ask cited questions, investigate a map observation, and submit a report on
     if (path === '/map') return route.fulfill({ json: { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [signal.lon, signal.lat] }, properties: { kind: 'signal', id: signal.id, title: signal.title, precision: signal.precision } }] } })
     if (path === '/signals') return route.fulfill({ json: pageOf([signal]) })
     if (path === '/signals/s1') return route.fulfill({ json: signal })
-    if (path === '/chat') {
+    if (path === '/conversation' || path === '/chat/stream') {
+      const shared = path === '/conversation'
+      if (shared) {
+        const authorization = request.headers().authorization
+        expect(authorization).toMatch(/^Bearer [0-9a-f]{64}$/)
+        bearer ??= authorization
+        expect(authorization).toBe(bearer)
+        if (request.method() === 'GET') return route.fulfill({ json: { messages: [...history.values()] } })
+      }
       const body = request.postDataJSON()
       expect(request.method()).toBe('POST')
       const answers: Record<string, [Record<string, string>, string]> = {
         'What happened at the crossing?': [{}, 'A closure was reported.'],
         'Where did it happen?': [{ signal_id: 's1' }, 'The crossing is in Northbank.'],
+        'What does this signal report?': [{ signal_id: 's1' }, 'A detour is posted.'],
         'What evidence supports this brief?': [{ brief_id: 'b1' }, 'The detour notice supports the brief.'],
       }
       const [context, answer] = answers[body.question]
-      expect(body).toEqual({ question: body.question, ...context })
-      return route.fulfill({ json: { answer, citations: [{ label: signal.title, url: source, signal_id: signal.id }], suggestions: ['Where did it happen?'] } })
+      expect(body).toEqual({ question: body.question, ...context, ...(shared ? { id: expect.any(String) } : {}) })
+      const reply = { answer, citations: [{ label: signal.title, url: source, signal_id: signal.id }], suggestions: ['Where did it happen?'] }
+      const message = shared ? { id: body.id, question: body.question, context, created_at: signal.observed_at, reply } : reply
+      if (shared) history.set(body.id, message)
+      if (body.question === 'What happened at the crossing?') {
+        if (!interruptedId) {
+          interruptedId = body.id
+          return route.fulfill({ contentType: 'application/x-ndjson', body: '{"type":"error","message":"The answer was interrupted."}\n' })
+        }
+        expect(body.id).toBe(interruptedId)
+      }
+      return route.fulfill({ contentType: 'application/x-ndjson', body: [{ type: 'delta', text: answer }, { type: 'complete', message }].map(event => JSON.stringify(event)).join('\n') })
     }
     if (path === '/investigations') {
       expect(request.postDataJSON()).toEqual({ signal_id: 's1' })
@@ -41,18 +63,53 @@ test('ask cited questions, investigate a map observation, and submit a report on
   })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Living Map.' })).toBeVisible()
-  await page.getByRole('link', { name: 'Chat', exact: true }).click()
+  const launcher = page.getByRole('button', { name: 'Open assistant' })
+  await launcher.click()
+  const assistant = page.getByRole('region', { name: 'KITE assistant' })
+  const composer = assistant.getByLabel('Your question')
+  await expect(composer).toBeFocused()
+  await composer.fill('What happened at the crossing?')
+  await composer.press('Shift+Enter')
+  await expect(composer).toHaveValue('What happened at the crossing?\n')
+  await expect(assistant.getByRole('button', { name: 'Ask', exact: true })).toBeEnabled()
+  await composer.press('Enter')
+  await expect(assistant.getByRole('alert')).toHaveText('The answer was interrupted.')
+  await composer.press('Escape')
+  await expect(launcher).toBeFocused()
+  await launcher.click()
+  await assistant.getByRole('button', { name: 'Retry question' }).click()
+  await expect(assistant.getByText('A closure was reported.')).toBeVisible()
+  await expect(assistant.getByText('What happened at the crossing?', { exact: true })).toHaveCount(1)
+  await assistant.getByRole('link', { name: 'Open full chat' }).click()
   await expect(page.getByRole('heading', { name: 'Chat.' })).toBeVisible()
-  await page.getByLabel('Your question').fill('What happened at the crossing?')
-  await page.getByRole('button', { name: 'Ask', exact: true }).click()
+  await expect(launcher).toBeHidden()
+  await expect(assistant).toBeHidden()
   const conversation = page.getByRole('log', { name: 'Conversation' })
   await expect(conversation.getByText('A closure was reported.')).toBeVisible()
+  const rendered = conversation.locator('.message-renderer').first()
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(rendered).toHaveCSS('background-color', 'rgb(247, 250, 248)')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(rendered).toHaveCSS('background-color', 'rgb(23, 38, 34)')
+  await expect(conversation).toHaveCSS('scrollbar-width', 'none')
   await expect(conversation.getByRole('link', { name: /Open source/ })).toHaveAttribute('href', source)
   await page.getByRole('button', { name: 'Where did it happen?' }).click()
   await expect(conversation.getByText('The crossing is in Northbank.')).toBeVisible()
+  await page.reload()
+  await expect(conversation.getByText('The crossing is in Northbank.')).toBeVisible()
+  await expect(conversation.getByText('What happened at the crossing?', { exact: true })).toHaveCount(1)
+  expect(await page.evaluate(() => Object.entries(localStorage))).toEqual([['kite.conversation.token', bearer?.slice(7)]])
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await conversation.getByRole('link', { name: /View signal/ }).last().click()
   await expect(page.locator('.signal-detail').getByRole('heading', { name: signal.title })).toBeVisible()
+  await launcher.click()
+  await expect(assistant.getByText('The crossing is in Northbank.')).toBeVisible()
+  await assistant.getByRole('button', { name: 'Close assistant' }).click()
+  await page.getByRole('link', { name: 'Ask about this signal' }).click()
+  await page.getByLabel('Your question').fill('What does this signal report?')
+  await page.getByRole('button', { name: 'Ask', exact: true }).click()
+  await expect(conversation.getByText('A detour is posted.')).toBeVisible()
+  await expect(conversation.getByText('The crossing is in Northbank.')).toBeVisible()
   await page.getByRole('link', { name: 'Living Map', exact: true }).click()
   await page.getByRole('button', { name: /River crossing closure/ }).click()
   await expect(page.getByText('Public transport office')).toBeVisible()
@@ -77,4 +134,37 @@ test('ask cited questions, investigate a map observation, and submit a report on
   await expect(page.getByText('A detour sign was installed.')).toBeVisible()
   await expect(page.getByText('UNVERIFIED', { exact: true }).first()).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('keeps the assistant scroll position while reading older replies on desktop', async ({ page }) => {
+  const reply = { answer: 'The earlier answer.', citations: [], suggestions: [] }
+  const messages = Array.from({ length: 20 }, (_, index) => ({ id: `turn-${index}`, question: `Earlier question ${index}`, created_at: signal.observed_at, reply }))
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request()
+    if (new URL(request.url()).pathname.endsWith('/conversation')) {
+      if (request.method() === 'GET') return route.fulfill({ json: { messages } })
+      const turn = request.postDataJSON()
+      const answer = 'A new response arrived.'
+      const message = { ...turn, created_at: signal.observed_at, reply: { ...reply, answer } }
+      return route.fulfill({ contentType: 'application/x-ndjson', body: JSON.stringify({ type: 'complete', message }) })
+    }
+    return route.fulfill({ json: pageOf([]) })
+  })
+  await page.goto('/#community')
+  const launcher = page.getByRole('button', { name: 'Open assistant' })
+  await launcher.click()
+  const assistant = page.getByRole('region', { name: 'KITE assistant' })
+  const log = assistant.getByRole('log')
+  await expect(log.getByText('Earlier question 19')).toBeAttached()
+  await expect.poll(() => log.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThanOrEqual(1)
+  expect(await log.evaluate(node => getComputedStyle(node).scrollbarWidth)).toBe('none')
+  await log.evaluate(node => { node.scrollTop = 40; node.dispatchEvent(new Event('scroll')) })
+  await assistant.getByRole('button', { name: 'Close assistant' }).click()
+  await launcher.click()
+  await expect.poll(() => log.evaluate(node => node.scrollTop)).toBe(40)
+  const composer = assistant.getByLabel('Your question')
+  await composer.fill('A new question')
+  await composer.press('Enter')
+  await expect(log.getByText('A new response arrived.')).toBeAttached()
+  expect(await log.evaluate(node => node.scrollTop)).toBe(40)
 })

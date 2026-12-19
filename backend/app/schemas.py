@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, NotRequired, Self
 
 from pydantic import (
     BaseModel,
@@ -10,6 +10,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from typing_extensions import TypedDict
 
 
 class Category(StrEnum):
@@ -135,10 +136,86 @@ class ChatCitation(Model):
     signal_id: str | None = None
 
 
+class ChatSignalItem(TypedDict):
+    id: str
+    title: str
+    location: NotRequired[str]
+    observed_at: NotRequired[datetime]
+    source: NotRequired[str]
+    source_url: NotRequired[str]
+    status: NotRequired[str]
+    category: NotRequired[str]
+
+
+class ChatSignalsBlock(TypedDict):
+    type: Literal["signals"]
+    title: str
+    items: list[ChatSignalItem]
+
+
+class ChatMarkdownBlock(TypedDict):
+    type: Literal["markdown"]
+    text: str
+
+
+class ChatMetric(TypedDict):
+    label: str
+    value: str | int | float
+
+
+class ChatMetricsBlock(TypedDict):
+    type: Literal["metrics"]
+    title: NotRequired[str]
+    items: list[ChatMetric]
+
+
+class ChatNoticeBlock(TypedDict):
+    type: Literal["notice"]
+    text: str
+
+
+class ChatTableBlock(TypedDict):
+    type: Literal["table"]
+    title: NotRequired[str]
+    headers: list[str]
+    rows: list[list[str]]
+
+
+ChatBlock = Annotated[
+    ChatSignalsBlock | ChatMarkdownBlock | ChatMetricsBlock | ChatNoticeBlock | ChatTableBlock,
+    Field(discriminator="type"),
+]
+
+
 class ChatOut(Model):
     answer: str
     citations: list[ChatCitation] = Field(default_factory=list, max_length=6)
     suggestions: list[str] = Field(default_factory=list, max_length=3)
+    blocks: list[ChatBlock] = Field(default_factory=list)
+
+
+class ConversationIn(ChatIn):
+    id: Identifier
+
+
+class ChatContext(TypedDict, total=False):
+    signal_id: str
+    brief_id: str
+    simulation_id: str
+
+
+class ChatMessage(Model):
+    id: str
+    question: str
+    reply: ChatOut
+    created_at: datetime
+    context: ChatContext = Field(default_factory=ChatContext)
+
+    _created = field_validator("created_at")(utc)
+
+
+class ConversationOut(Model):
+    messages: list[ChatMessage]
 
 
 ToolName = Literal[

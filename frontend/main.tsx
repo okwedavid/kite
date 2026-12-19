@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { Activity, AudioLines, ChevronRight, CircleHelp, Compass, FileText, Layers3, MessageCircle, Radio, UsersRound } from 'lucide-react'
 import { motion, MotionConfig } from 'framer-motion'
 import { useApi, type RecordData } from './api'
+import { FloatingChat } from './chat'
+import { ConversationProvider } from './conversation'
 import { State } from './ui'
 import { Briefs, ChatWorkspace, Community, Simulations, Stream } from './screens'
 import './styles.css'
@@ -42,7 +44,8 @@ function App() {
       <main id="workspace" tabIndex={-1}><motion.div key={`${route.id}:${params}`} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}><Suspense fallback={<State loading />}><Screen signalId={params.get('signal') ?? ''} featureId={params.get('feature') ?? ''} /></Suspense></motion.div></main>
       <footer className="workspace-footer"><span>KITE / REGIONAL INTELLIGENCE</span><span>Observe · Verify · Act</span></footer>
     </div>
+    <FloatingChat hidden={route.id === 'chat'} signalId={params.get('signal') ?? ''} />
   </div></MotionConfig>
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)
+createRoot(document.getElementById('root')!).render(<StrictMode><ConversationProvider><App /></ConversationProvider></StrictMode>)

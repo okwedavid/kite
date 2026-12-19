@@ -1,17 +1,37 @@
+import hashlib
+import json
 import re
+import secrets
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from datetime import UTC, datetime
 from html import unescape
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, text, update
 from sqlalchemy.orm import Session
 
 from .analytics import EVENT
-from .db import Brief, Signal, SimulationRun, published_signal
-from .schemas import BriefOut, ChatCitation, ChatIn, ChatOut, SimulationOut, SourceOut, utc
+from .db import Brief, Conversation, ConversationTurn, Signal, SimulationRun, published_signal
+from .schemas import (
+    BriefOut,
+    ChatBlock,
+    ChatCitation,
+    ChatContext,
+    ChatIn,
+    ChatMessage,
+    ChatOut,
+    ChatSignalItem,
+    ChatSignalsBlock,
+    ConversationIn,
+    ConversationOut,
+    SimulationOut,
+    SourceOut,
+    utc,
+)
 from .sources import safe_url
 
 CANDIDATE_LIMIT = 1000
@@ -122,6 +142,27 @@ def signal_citation(row: Signal) -> ChatCitation:
         url=citation_url(row.source_url),
         signal_id=row.id,
     )
+
+
+def signals_block(title: str, rows: Sequence[Signal]) -> ChatSignalsBlock:
+    items: list[ChatSignalItem] = []
+    for row in rows:
+        ref = signal_citation(row)
+        item = ChatSignalItem(
+            id=row.id,
+            title=ref.label,
+            observed_at=utc(row.observed_at),
+            status=row.status,
+            category=row.category,
+        )
+        if location := excerpt(row.location, 160):
+            item["location"] = location
+        if source := excerpt(row.source, 50):
+            item["source"] = source
+        if ref.url:
+            item["source_url"] = ref.url
+        items.append(item)
+    return ChatSignalsBlock(type="signals", title=title, items=items)
 
 
 def signal_summary(row: Signal, *, detail: bool = False) -> str:
@@ -274,7 +315,7 @@ def source_context(sources: Sequence[SourceOut]) -> tuple[str, list[ChatCitation
 
 def signal_search(
     session: Session, question: ChatIn, demo: bool, raw: set[str], terms: set[str]
-) -> tuple[str, list[ChatCitation]]:
+) -> tuple[str, list[Signal]]:
     latest = bool(raw & LATEST_WORDS)
     incident = bool(raw & INCIDENT_WORDS)
     bound = CANDIDATE_LIMIT if terms else RESULT_LIMIT
@@ -284,7 +325,7 @@ def signal_search(
     if terms:
         exact = session.scalar(query.where(Signal.id == question.question))
         if exact:
-            return signal_summary(exact, detail=True), [signal_citation(exact)]
+            return signal_summary(exact, detail=True), [exact]
     if not terms and not (latest or incident or raw & {"signal", "signals", "report", "reports"}):
         return (
             "Ask about a topic or place, ask for recent signals, or select a signal, brief, or simulation.",
@@ -323,7 +364,7 @@ def signal_search(
         )
     detail = len(matches) == 1 or bool(raw & {"detail", "details"})
     answer = "\n".join([heading, *(f"- {signal_summary(row, detail=detail)}" for row in matches)])
-    return answer, [signal_citation(row) for row in matches]
+    return answer, matches
 
 
 def answer_chat(
@@ -333,6 +374,7 @@ def answer_chat(
     terms = tokens(payload.question)
     sections: list[str] = []
     citations: list[ChatCitation] = []
+    blocks: list[ChatBlock] = []
 
     def add(result: tuple[str, list[ChatCitation]]) -> None:
         section, refs = result
@@ -357,14 +399,190 @@ def answer_chat(
         if not sections and terms & {"brief", "simulation"} and terms <= RUN_WORDS:
             sections.append("Select a stored brief or simulation before asking about its results.")
         if not sections:
-            add(signal_search(session, payload, demo, raw, terms))
+            answer, rows = signal_search(session, payload, demo, raw, terms)
+            add((answer, [signal_citation(row) for row in rows]))
+            if rows:
+                blocks.append(
+                    signals_block(
+                        "Latest published signals" if raw & LATEST_WORDS else "Matching signals",
+                        rows,
+                    )
+                )
+                if "partial keyword matches" in answer.partition("\n")[0]:
+                    blocks.append(
+                        {
+                            "type": "notice",
+                            "text": "These results match only some of your search terms.",
+                        }
+                    )
     if raw & {"why", "cause", "caused", "causes", "predict", "prediction", "forecast"}:
-        sections.append(
-            "The stored evidence does not establish a cause or predict what will happen."
-        )
+        caveat = "The stored evidence does not establish a cause or predict what will happen."
+        sections.append(caveat)
+        if blocks:
+            blocks.append({"type": "notice", "text": caveat})
     suggestions = (
         []
         if payload.signal_id or payload.brief_id or payload.simulation_id
         else ["What are the latest signals?", "What sources are available?"]
     )
-    return ChatOut(answer="\n\n".join(sections), citations=citations, suggestions=suggestions)
+    return ChatOut(
+        answer="\n\n".join(sections), citations=citations, suggestions=suggestions, blocks=blocks
+    )
+
+
+HISTORY_LIMIT = 40
+DELTA_SIZE = 120
+FOLLOW_UP = re.compile(
+    r"(?:(?:please )?(?:tell me more|(?:more )?details|explain)"
+    r"(?: (?:about )?(?:this|that|it|the signal|the brief|the simulation))?"
+    r"|(?:what|which) (?:is|are|was|were) (?:its|the) "
+    r"(?:source|sources|status|location|evidence|assumptions|inputs)"
+    r"|(?:what happened|what caused this|what does (?:this|that|it) mean))"
+)
+
+
+def conversation_key(authorization: str | None, admin_token: str) -> str:
+    scheme, _, token = (authorization or "").partition(" ")
+    if (
+        scheme.lower() != "bearer"
+        or not re.fullmatch(r"[0-9a-f]{64}", token)
+        or secrets.compare_digest(token.encode(), admin_token.encode())
+    ):
+        raise HTTPException(
+            401, "Invalid conversation credentials", headers={"WWW-Authenticate": "Bearer"}
+        )
+    return hashlib.sha256(bytes.fromhex(token)).hexdigest()
+
+
+def history_query(key: str, demo: bool) -> Select[ConversationTurn]:
+    query = select(ConversationTurn).where(
+        ConversationTurn.token_hash == key, ConversationTurn.message.is_not(None)
+    )
+    if not demo:
+        query = query.where(ConversationTurn.demo.is_(False))
+    return query.order_by(ConversationTurn.sequence.desc())
+
+
+def conversation_history(session: Session, key: str, *, demo: bool) -> ConversationOut:
+    rows = list(session.scalars(history_query(key, demo).limit(HISTORY_LIMIT)))
+    return ConversationOut(
+        messages=[ChatMessage.model_validate(row.message) for row in reversed(rows)]
+    )
+
+
+def chat_context(payload: ChatIn) -> ChatContext:
+    context = ChatContext()
+    if payload.signal_id:
+        context["signal_id"] = payload.signal_id
+    if payload.brief_id:
+        context["brief_id"] = payload.brief_id
+    if payload.simulation_id:
+        context["simulation_id"] = payload.simulation_id
+    return context
+
+
+def chat_message(identifier: str, payload: ChatIn, reply: ChatOut) -> ChatMessage:
+    return ChatMessage(
+        id=identifier,
+        question=payload.question,
+        reply=reply,
+        created_at=datetime.now(UTC),
+        context=chat_context(payload),
+    )
+
+
+def inherited_context(session: Session, key: str, question: str, demo: bool) -> ChatContext:
+    if not FOLLOW_UP.fullmatch(" ".join(words(question))):
+        return ChatContext()
+    previous = session.scalar(history_query(key, demo).limit(1))
+    if previous is None:
+        return ChatContext()
+    message = ChatMessage.model_validate(previous.message)
+    if message.context:
+        return message.context
+    ids = {ref.signal_id for ref in message.reply.citations if ref.signal_id}
+    if len(ids) == 1:
+        return ChatContext(signal_id=ids.pop())
+    return ChatContext()
+
+
+def persist_conversation_turn(
+    session: Session,
+    key: str,
+    payload: ConversationIn,
+    *,
+    demo: bool,
+    sources: Callable[[], list[SourceOut]],
+) -> ChatMessage:
+    signature = hashlib.sha256(payload.model_dump_json().encode()).hexdigest()
+    session.execute(text("BEGIN IMMEDIATE"))
+    existing = session.scalar(
+        select(ConversationTurn).where(
+            ConversationTurn.token_hash == key, ConversationTurn.client_id == payload.id
+        )
+    )
+    if existing is not None:
+        if (
+            existing.demo
+            and not demo
+            or existing.request_hash != signature
+            or existing.message is None
+        ):
+            raise HTTPException(409, "Message ID is already used and cannot be replayed")
+        return ChatMessage.model_validate(existing.message)
+
+    requested = ChatIn(question=payload.question, **chat_context(payload))
+    effective = requested
+    if not chat_context(requested):
+        context = inherited_context(session, key, requested.question, demo)
+        if context:
+            effective = ChatIn(question=requested.question, **context)
+    try:
+        reply = answer_chat(session, effective, demo=demo, sources=sources)
+    except HTTPException as exc:
+        if effective is requested or exc.status_code not in {404, 409}:
+            raise
+        effective = requested
+        reply = answer_chat(session, effective, demo=demo, sources=sources)
+
+    message = chat_message(payload.id, effective, reply)
+    if session.get(Conversation, key) is None:
+        session.add(Conversation(token_hash=key))
+        session.flush()
+    session.add(
+        ConversationTurn(
+            token_hash=key,
+            client_id=payload.id,
+            request_hash=signature,
+            demo=demo,
+            message=message.model_dump(mode="json"),
+        )
+    )
+    session.flush()
+    retained = history_query(key, True).with_only_columns(ConversationTurn.sequence)
+    expired = retained.limit(-1).offset(HISTORY_LIMIT)
+    session.execute(
+        update(ConversationTurn)
+        .where(ConversationTurn.sequence.in_(expired))
+        .values(message=None, request_hash=None)
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    return message
+
+
+def chat_stream(
+    *, message: ChatMessage | None = None, error: str = "Chat is unavailable"
+) -> StreamingResponse:
+    def events() -> Iterator[str]:
+        if message is None:
+            yield json.dumps({"type": "error", "message": error}) + "\n"
+            return
+        answer = message.reply.answer
+        for offset in range(0, len(answer), DELTA_SIZE):
+            yield json.dumps({"type": "delta", "text": answer[offset : offset + DELTA_SIZE]}) + "\n"
+        yield json.dumps({"type": "complete", "message": message.model_dump(mode="json")}) + "\n"
+
+    return StreamingResponse(
+        events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"}
+    )

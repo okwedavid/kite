@@ -11,6 +11,7 @@ from sqlalchemy import (
     Index,
     String,
     Text,
+    UniqueConstraint,
     and_,
     create_engine,
     event,
@@ -204,6 +205,25 @@ class RateLimit(Base):
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     count: Mapped[int]
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class ConversationTurn(Base):
+    __tablename__ = "conversation_turns"
+    sequence: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(ForeignKey("conversations.token_hash"))
+    client_id: Mapped[str] = mapped_column(String(80))
+    request_hash: Mapped[str | None] = mapped_column(String(64))
+    demo: Mapped[bool]
+    message: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    __table_args__ = (
+        UniqueConstraint("token_hash", "client_id"),
+        Index("ix_conversation_history", token_hash, sequence, sqlite_where=message.is_not(None)),
+    )
 
 
 class Database:

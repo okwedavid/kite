@@ -1,15 +1,16 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, dateLabel, queryString, safeLink } from './api'
+import { api, apiStream, dateLabel, queryString, safeLink } from './api'
 import { Chat } from './chat'
+import { ConversationProvider } from './conversation'
 import { Briefs, ChatWorkspace, Community, Simulations, Stream } from './screens'
 import LivingMap, { fromSignals, toFeatureCollection } from './map'
 
 vi.mock('maplibre-gl', () => ({ default: { Map: class { constructor() { throw new Error('No WebGL in test') } } } }))
 vi.mock('./visual', () => ({ default: () => null }))
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 const page = (items: unknown[]) => ({ items, total: items.length, limit: 12, offset: 0 })
 const observation = { id: 's-1', title: 'Bridge closure', location: 'Northbank', category: 'mobility', description: 'Detour posted.', status: 'VERIFIED', lat: 13, lon: 81, observed_at: '2026-02-15T10:00:00Z', retrieved_at: '2026-02-15T10:31:00Z', source: 'Road office', source_url: 'https://example.com/roads' }
 function mockApi(respond: (url: string, options?: RequestInit) => Response) {
@@ -18,6 +19,12 @@ function mockApi(respond: (url: string, options?: RequestInit) => Response) {
   return fetcher
 }
 const json = (data: unknown, status = 200) => Response.json(data, { status })
+const events = (...data: unknown[]) => new Response(data.map(event => JSON.stringify(event)).join('\n'), { headers: { 'Content-Type': 'application/x-ndjson' } })
+const completion = (options: RequestInit | undefined, reply: unknown) => {
+  const { id, question, ...context } = JSON.parse(String(options?.body))
+  return events({ type: 'delta', text: 'Preparing an answer…' }, { type: 'complete', message: id ? { id, question, context, created_at: '2026-02-15T10:00:00Z', reply } : reply })
+}
+const workspace = () => <ConversationProvider><ChatWorkspace /></ConversationProvider>
 const change = (name: RegExp | string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } })
 
 describe('API helpers', () => {
@@ -28,6 +35,30 @@ describe('API helpers', () => {
     expect(safeLink('javascript:alert(1)')).toBeUndefined()
     mockApi(() => json({ detail: 'Database is not ready' }, 503))
     await expect(api('/ready')).rejects.toThrow('Database is not ready')
+  })
+  it('uses the configured HTTPS API without forwarding credentials to redirects', async () => {
+    const fetcher = mockApi(() => json({ messages: [] }))
+    const options = { headers: { Authorization: 'Bearer test' } }
+    vi.stubEnv('VITE_API_ORIGIN', 'http://api.example.org')
+    await expect(api('/conversation', options)).rejects.toThrow(/HTTPS origin/)
+    expect(fetcher).not.toHaveBeenCalled()
+    vi.stubEnv('VITE_API_ORIGIN', 'https://api.example.org/')
+    await api('/conversation', options)
+    expect(fetcher).toHaveBeenCalledWith('https://api.example.org/api/v1/conversation', expect.objectContaining({ redirect: 'error', cache: 'no-store', credentials: 'omit' }))
+  })
+  it('decodes NDJSON split across network reads, including multibyte text and an unterminated final line', async () => {
+    const encoder = new TextEncoder()
+    const first = encoder.encode('{"type":"delta","text":"é"}\n')
+    const split = first.indexOf(0xc3) + 1
+    mockApi(() => new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(first.slice(0, split))
+      controller.enqueue(first.slice(split))
+      controller.enqueue(encoder.encode('{"type":"complete","message":{"ok":true}}'))
+      controller.close()
+    } })))
+    const delta = vi.fn()
+    await expect(apiStream('/conversation', {}, delta)).resolves.toEqual({ ok: true })
+    expect(delta).toHaveBeenCalledExactlyOnceWith('é')
   })
   it('rejects non-GeoJSON responses and builds fallback points in longitude/latitude order', () => {
     expect(toFeatureCollection({ items: [] })).toBeUndefined()
@@ -63,22 +94,22 @@ describe('KITE workflows', () => {
     expect(screen.getByText('VERIFIED')).toBeInTheDocument()
   })
   it('shows real evaluation results and empty analytical lists', async () => {
-    mockApi(url => url.endsWith('/evaluation') ? json({ model: 'Regional classifier', accuracy: 0.87 }) : json(page([])))
-    render(<ChatWorkspace />)
+    mockApi(url => url.endsWith('/evaluation') ? json({ model: 'Regional classifier', accuracy: 0.87 }) : url.endsWith('/conversation') ? json({ messages: [] }) : json(page([])))
+    render(workspace())
     screen.getByText('Explore raw analytics').closest('details')!.open = true
     expect(await screen.findByText('Regional classifier')).toBeInTheDocument()
     expect(await screen.findByText(/Cluster coverage is unknown/)).toBeVisible()
     expect(screen.getByText('No findings available.')).toBeVisible()
   })
   it('distinguishes insufficient anomaly history from no findings', async () => {
-    mockApi(url => url.endsWith('/anomalies') ? Response.json(page([]), { headers: { 'X-KITE-Analysis-Status': 'insufficient_data' } }) : json(page([])))
-    render(<ChatWorkspace />)
+    mockApi(url => url.endsWith('/conversation') ? json({ messages: [] }) : url.endsWith('/anomalies') ? Response.json(page([]), { headers: { 'X-KITE-Analysis-Status': 'insufficient_data' } }) : json(page([])))
+    render(workspace())
     screen.getByText('Explore raw analytics').closest('details')!.open = true
     expect(await screen.findByText(/Not enough comparable historical observations/)).toBeVisible()
   })
   it('explains an anomaly using its observed count and historical context', async () => {
-    mockApi(url => url.endsWith('/anomalies') ? json(page([{ id: 'a1', category: 'services', location: 'Port Harcourt', count: 9, historical_mean: 2.4, historical_windows: 21, score: -0.11, window_start: '2026-01-01T08:00:00Z', demo: true }])) : json(page([])))
-    render(<ChatWorkspace />)
+    mockApi(url => url.endsWith('/conversation') ? json({ messages: [] }) : url.endsWith('/anomalies') ? json(page([{ id: 'a1', category: 'services', location: 'Port Harcourt', count: 9, historical_mean: 2.4, historical_windows: 21, score: -0.11, window_start: '2026-01-01T08:00:00Z', demo: true }])) : json(page([])))
+    render(workspace())
     screen.getByText('Explore raw analytics').closest('details')!.open = true
     expect(await screen.findByText('Port Harcourt')).toBeVisible()
     expect(screen.getByText('2.4')).toBeVisible()
@@ -87,10 +118,15 @@ describe('KITE workflows', () => {
   })
   it('answers questions with citations, carries vague followups, and leaves new topics unanchored', async () => {
     const answer = { answer: 'The road office reported a closure.', citations: [{ label: 'Road office', url: observation.source_url, signal_id: observation.id }, { label: 'Unsafe source', url: 'javascript:alert(1)' }], suggestions: ['What sources are available?'] }
-    const fetcher = mockApi(() => json(answer))
-    render(<ChatWorkspace />)
+    const fetcher = mockApi((_, options) => options?.method === 'POST' ? completion(options, answer) : json({ messages: [] }))
+    render(workspace())
     change('Your question', '  Is the bridge closed?  ')
-    fireEvent.click(screen.getByRole('button', { name: /^Ask$/ }))
+    const input = screen.getByLabelText('Your question')
+    const ask = screen.getByRole('button', { name: /^Ask$/ })
+    await waitFor(() => expect(ask).toBeEnabled())
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0)
+    fireEvent.keyDown(input, { key: 'Enter' })
     expect(screen.getByRole('status')).toHaveTextContent('Finding an answer')
     expect(screen.getByRole('button', { name: /^Ask$/ })).toBeDisabled()
     const log = screen.getByRole('log', { name: 'Conversation' })
@@ -102,26 +138,35 @@ describe('KITE workflows', () => {
     await waitFor(() => expect(within(log).getAllByText(answer.answer)).toHaveLength(2))
     fireEvent.click(screen.getByRole('button', { name: 'What sources are available?' }))
     await waitFor(() => expect(within(log).getAllByText(answer.answer)).toHaveLength(3))
-    expect(fetcher.mock.calls.map(([url, options]) => [url, options?.method, JSON.parse(String(options?.body))])).toEqual([
-      ['/api/v1/chat', 'POST', { question: 'Is the bridge closed?' }],
-      ['/api/v1/chat', 'POST', { question: 'Tell me more about this signal.', signal_id: 's-1' }],
-      ['/api/v1/chat', 'POST', { question: 'What sources are available?' }],
+    const writes = fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')
+    expect(writes.map(([url, options]) => [url, JSON.parse(String(options?.body))])).toEqual([
+      ['/api/v1/conversation', { id: expect.any(String), question: 'Is the bridge closed?' }],
+      ['/api/v1/conversation', { id: expect.any(String), question: 'Tell me more about this signal.', signal_id: 's-1' }],
+      ['/api/v1/conversation', { id: expect.any(String), question: 'What sources are available?' }],
     ])
+    const token = localStorage.getItem('kite.conversation.token')
+    expect(token).toMatch(/^[0-9a-f]{64}$/)
+    expect(fetcher.mock.calls.map(([, options]) => new Headers(options?.headers).get('Authorization'))).toEqual(Array(4).fill(`Bearer ${token}`))
+    expect(Object.keys(localStorage)).toEqual(['kite.conversation.token'])
   })
   it('retries an anchored question without duplicating the message', async () => {
     let attempts = 0
-    const fetcher = mockApi(() => ++attempts === 1 ? json({ detail: 'Chat temporarily unavailable' }, 503) : json({ answer: 'A detour is posted.', citations: [], suggestions: [] }))
-    render(<Chat signal_id="s-1" />)
-    fireEvent.click(screen.getByRole('button', { name: 'What does this signal report?' }))
+    const fetcher = mockApi((_, options) => options?.method !== 'POST' ? json({ messages: [] }) : ++attempts === 1 ? events({ type: 'error', message: 'Chat temporarily unavailable' }) : completion(options, { answer: 'A detour is posted.', citations: [], suggestions: [] }))
+    render(<ConversationProvider><Chat signal_id="s-1" /></ConversationProvider>)
+    const prompt = screen.getByRole('button', { name: 'What does this signal report?' })
+    await waitFor(() => expect(prompt).toBeEnabled())
+    fireEvent.click(prompt)
     expect(await screen.findByRole('alert')).toHaveTextContent('Chat temporarily unavailable')
     fireEvent.click(screen.getByRole('button', { name: 'Retry question' }))
     const log = screen.getByRole('log')
     expect(await within(log).findByText('A detour is posted.')).toBeVisible()
     expect(within(log).getAllByText('What does this signal report?')).toHaveLength(1)
-    expect(fetcher.mock.calls.map(([, options]) => options?.body)).toEqual(Array(2).fill('{"question":"What does this signal report?","signal_id":"s-1"}'))
+    const writes = fetcher.mock.calls.filter(([, options]) => options?.method === 'POST').map(([, options]) => JSON.parse(String(options?.body)))
+    expect(writes[0]).toEqual({ id: expect.any(String), question: 'What does this signal report?', signal_id: 's-1' })
+    expect(writes).toEqual([writes[0], writes[0]])
   })
   it('submits a scenario and displays both outcomes, limitations, and anchored chat', async () => {
-    const fetcher = mockApi(url => url.endsWith('/chat') ? json({ answer: 'The index increased.', citations: [], suggestions: [] }) : json({ id: 'sim-1', label: 'Planning estimate', baseline: { index: 20 }, scenario: { index: 39 }, limitations: ['Not a forecast'] }))
+    const fetcher = mockApi((url, options) => url.endsWith('/chat/stream') ? completion(options, { answer: 'The index increased.', citations: [], suggestions: [] }) : json({ id: 'sim-1', label: 'Planning estimate', baseline: { index: 20 }, scenario: { index: 39 }, limitations: ['Not a forecast'] }))
     render(<Simulations />)
     change('Latitude', '13'); change('Longitude', '81')
     fireEvent.click(screen.getByRole('button', { name: 'Run simulation' }))
@@ -130,11 +175,11 @@ describe('KITE workflows', () => {
     expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({ lat: 13, lon: 81, road_availability: 0.8 })
     fireEvent.click(screen.getByRole('button', { name: 'What changed in this simulation?' }))
     expect(await screen.findByText('The index increased.')).toBeVisible()
-    expect(fetcher).toHaveBeenCalledWith('/api/v1/chat', expect.objectContaining({ body: '{"question":"What changed in this simulation?","simulation_id":"sim-1"}' }))
+    expect(fetcher).toHaveBeenCalledWith('/api/v1/chat/stream', expect.objectContaining({ body: '{"question":"What changed in this simulation?","simulation_id":"sim-1"}' }))
   })
   it('shows a brief summary, reveals evidence progressively, and anchors trace and chat', async () => {
     const brief = { id: 'b-1', signal_id: 's-1', title: 'Bridge investigation', summary: 'A bridge closure was reported.', evidence: [{ id: 'e-1', title: 'Road office notice', source_url: observation.source_url }, ...[2, 3, 4, 5].map(id => ({ id: `e-${id}`, title: `Additional evidence ${id}` }))], trace: [{ tool: 'lookup', detail: 'Source found', evidence_ids: ['e-1', 'e-5', 'e-missing'] }], assessment: { findings: [{ statement: 'A closure was reported.', evidence_ids: ['e-1'] }] } }
-    const fetcher = mockApi(url => url.endsWith('/investigations') || url.endsWith('/b-1') ? json(brief) : url.endsWith('/chat') ? json({ answer: 'The notice is the original evidence.', citations: [], suggestions: [] }) : json(page([])))
+    const fetcher = mockApi((url, options) => url.endsWith('/investigations') || url.endsWith('/b-1') ? json(brief) : url.endsWith('/chat/stream') ? completion(options, { answer: 'The notice is the original evidence.', citations: [], suggestions: [] }) : json(page([])))
     render(<Briefs signalId="s-1" />)
     fireEvent.click(screen.getByRole('button', { name: 'Generate brief' }))
     expect(await screen.findByText(brief.summary)).toBeVisible()
@@ -154,7 +199,7 @@ describe('KITE workflows', () => {
     expect(fetcher).toHaveBeenCalledWith('/api/v1/investigations', expect.objectContaining({ method: 'POST', body: '{"signal_id":"s-1"}' }))
     fireEvent.click(screen.getByRole('button', { name: 'What evidence supports this brief?' }))
     expect(await screen.findByText('The notice is the original evidence.')).toBeVisible()
-    expect(fetcher).toHaveBeenCalledWith('/api/v1/chat', expect.objectContaining({ body: '{"question":"What evidence supports this brief?","brief_id":"b-1"}' }))
+    expect(fetcher).toHaveBeenCalledWith('/api/v1/chat/stream', expect.objectContaining({ body: '{"question":"What evidence supports this brief?","brief_id":"b-1"}' }))
   })
   it('sends a credentialed verification update and refreshes the status', async () => {
     const report = { id: 'r-1', status: 'UNVERIFIED', description: 'Street is closed.', location: 'Northbank' }

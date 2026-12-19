@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlalchemy import Select, delete, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -28,7 +29,14 @@ from .analytics import (
     simulate,
 )
 from .body_limit import BodyLimit
-from .chat import answer_chat
+from .chat import (
+    answer_chat,
+    chat_message,
+    chat_stream,
+    conversation_history,
+    conversation_key,
+    persist_conversation_turn,
+)
 from .config import Settings
 from .db import (
     Brief,
@@ -51,6 +59,8 @@ from .schemas import (
     ChatIn,
     ChatOut,
     ClusterOut,
+    ConversationIn,
+    ConversationOut,
     EvaluationOut,
     Identifier,
     IngestionOut,
@@ -219,6 +229,45 @@ def create_app(
             )
         except SQLAlchemyError as exc:
             raise HTTPException(503, "Stored evidence is temporarily unavailable") from exc
+
+    def browser_key(authorization: Annotated[str | None, Header()] = None) -> str:
+        return conversation_key(authorization, config.admin_token)
+
+    Browser = Annotated[str, Depends(browser_key)]
+
+    @router.get("/conversation")
+    def get_conversation(key: Browser, response: Response, session: Conn) -> ConversationOut:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return conversation_history(session, key, demo=config.demo)
+        except SQLAlchemyError as exc:
+            raise HTTPException(503, "Conversation history is temporarily unavailable") from exc
+
+    @router.post("/conversation", response_class=StreamingResponse)
+    def post_conversation(payload: ConversationIn, key: Browser) -> StreamingResponse:
+        try:
+            with db.session() as session:
+                message = persist_conversation_turn(
+                    session,
+                    key,
+                    payload,
+                    demo=config.demo,
+                    sources=lambda: ingestion.statuses(session),
+                )
+        except HTTPException as exc:
+            return chat_stream(error=str(exc.detail))
+        except SQLAlchemyError:
+            return chat_stream(error="Conversation history is temporarily unavailable")
+        return chat_stream(message=message)
+
+    @router.post("/chat/stream", response_class=StreamingResponse)
+    def post_chat_stream(payload: ChatIn) -> StreamingResponse:
+        try:
+            with db.session() as session:
+                reply = post_chat(payload, session)
+        except HTTPException as exc:
+            return chat_stream(error=str(exc.detail))
+        return chat_stream(message=chat_message(str(uuid4()), payload, reply))
 
     @router.get("/signals")
     def get_signals(
