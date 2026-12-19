@@ -26,7 +26,7 @@ STOP = frozenset(
     "where which who why will with would you your signal signals incident incidents event events "
     "detail details summarize summary evidence data latest recent newest current last available "
     "source sources citation citations link links come coming underlying covering and or but "
-    "status configured use using used now right currently cause caused causes activity situation".split()
+    "status configured use using used now right currently cause caused causes activity situation local".split()
 )
 SOURCE_WORDS = {"source", "sources", "citation", "citations", "link", "links"}
 LATEST_WORDS = {"latest", "recent", "newest", "current"}
@@ -279,7 +279,7 @@ def signal_search(
     incident = bool(raw & INCIDENT_WORDS)
     bound = CANDIDATE_LIMIT if terms else RESULT_LIMIT
     query = signal_query(demo).order_by(Signal.observed_at.desc(), Signal.id)
-    if incident and not terms:
+    if (incident or raw & {"report", "reports"}) and not terms:
         query = query.where(EVENT)
     if terms:
         exact = session.scalar(query.where(Signal.id == question.question))
@@ -317,7 +317,9 @@ def signal_search(
     else:
         matches = rows[:RESULT_LIMIT]
         heading = (
-            "Most recent published incidents:" if incident else "Most recent published signals:"
+            "Most recent incident-related signals:"
+            if incident
+            else "Most recent published signals:"
         )
     detail = len(matches) == 1 or bool(raw & {"detail", "details"})
     answer = "\n".join([heading, *(f"- {signal_summary(row, detail=detail)}" for row in matches)])

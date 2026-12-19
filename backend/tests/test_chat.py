@@ -85,6 +85,8 @@ def test_chat_search_ranking_boundaries_visibility_and_latest(tmp_path: Path) ->
         latest = client.post(CHAT, json={"question": "What are the LATEST incidents?"}).json()
         assert len(latest["citations"]) == 4
         assert latest["citations"][0]["signal_id"] == "newest"
+        local = client.post(CHAT, json={"question": "What are the latest local reports?"}).json()
+        assert local["citations"][0]["signal_id"] == "newest"
         unmatched = client.post(CHAT, json={"question": "Are there earthquakes?"}).json()
         assert not unmatched["citations"] and "no matching terms" in unmatched["answer"]
         boundary = client.post(CHAT, json={"question": "road"}).json()
