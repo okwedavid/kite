@@ -1,7 +1,7 @@
 import os
 from typing import Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from .schemas import Lat, Lon
 
@@ -9,6 +9,8 @@ from .schemas import Lat, Lon
 class Settings(BaseModel):
     database_url: str = "sqlite:///./kite.db"
     demo: bool = False
+    regional_sources: bool = False
+    open_meteo_api_key: SecretStr = SecretStr("")
     admin_token: str = ""
     ingestion_interval: int = Field(default=0, ge=0, le=86400)
     area: str = Field(

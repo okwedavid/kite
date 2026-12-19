@@ -4,6 +4,8 @@ services:
     environment:
       KITE_DATABASE_URL: sqlite:////data/kite.db
       KITE_DEMO: ${KITE_DEMO:-false}
+      KITE_REGIONAL_SOURCES: ${KITE_REGIONAL_SOURCES:-true}
+      KITE_OPEN_METEO_API_KEY: ${KITE_OPEN_METEO_API_KEY:-}
       KITE_ADMIN_TOKEN: ${KITE_ADMIN_TOKEN:-}
       KITE_INGESTION_INTERVAL: ${KITE_INGESTION_INTERVAL:-0}
       KITE_AREA: ${KITE_AREA:-Port Harcourt}

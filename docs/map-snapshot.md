@@ -1,0 +1,16 @@
+# Port Harcourt OpenStreetMap fallback
+
+The [bundled extract](../backend/app/port_harcourt_osm_snapshot.json) contains seven named road ways and one hospital way, all from **© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)**. The extract is available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Display the linked attribution with maps and other outputs that use these rows, even when a different provider supplies the basemap. The bundled JSON is the downloadable source for this subset.
+
+## Acquisition and verification
+
+- Endpoint: `https://api.openstreetmap.org/api/0.6/map?bbox=7.008,4.800,7.033,4.823` (`west,south,east,north`). The official API returned OSM 0.6 XML, HTTP 200, 2,481,998 bytes, with HTTP `Date: Thu, 17 Dec 2026 13:48:43 GMT`. The download completed at `2026-12-17T13:48:48Z` (UTC, rounded down to the second). The API gives no replication timestamp; the download time is not a survey date or a last-verified date.
+- The raw response SHA-256 was `b230724d3fec0bf37631f0371de2b6227ae3f260388a8e1e4bd58fedf672179c`. Geofabrik's Nigeria PBF exceeded the download budget; no Geofabrik data is included. The OSM API request was a one-time small bounding-box download, not a runtime or bulk download strategy.
+- Each `ways` row stores `[id, version, object_edit_timestamp, selected_tag_value, name, coordinates]`. For each selected XML `way`, take the original ID/version/timestamp, `name`, and `highway` or `amenity` tag; resolve its ordered `nd` references to the XML node coordinates in `[longitude, latitude]` order. Verify a way's object metadata with `https://api.openstreetmap.org/api/0.6/way/{id}/{version}`; a current map query may return changed node positions even when the way version is unchanged. The package retains the captured positions and omits contributor account details and unrelated objects.
+- Road geometry is uncut: some vertices extend outside the query box but remain inside the app's pilot radius. The hospital marker is a point inside the original footprint, with `area` precision; it is not an entrance. This deliberately sparse inventory is not comprehensive coverage of the 6 km circle, a routing network, evidence of incidents, or a statement about operating status.
+
+## Backend interface
+
+`load_map_snapshot(session, config, *, now=None) -> int` performs no network I/O and returns the number of newly inserted rows. It only loads for `Port Harcourt` at `4.81, 7.02` with a `6000` m radius. It skips import if any non-demo live `osm` map row for the area is within `config.stale_seconds`. Every snapshot row has `source=osm-snapshot`, `demo=false`, an original OSM way link, and the fixed acquisition timestamp. Missing, oversized, or invalid packaged data leaves the database unchanged. No signals, provider cache, or source-state rows are written, and the caller owns the transaction.
+
+Call it when no usable live or cached Overpass result is available, not after a successful empty live response. The importer never updates or deletes rows. The caller should remove or hide snapshot rows on successful live recovery and avoid presenting stale live and snapshot rows as independent evidence. Use a separate database when switching pilot scopes, or explicitly filter or clear the prior scope's persisted rows.

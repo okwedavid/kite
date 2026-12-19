@@ -5,6 +5,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from threading import Lock
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -12,11 +13,13 @@ from uuid import uuid4
 
 import httpx
 from shapely.geometry import LineString, Point, mapping
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from .config import Settings
 from .db import CacheEntry, Database, IngestionJob, MapFeature, Signal, SourceState
+from .local_news import LOCAL_NEWS_SOURCES, local_news_signals, parse_rss, valid_local_news_body
+from .map_snapshot import SNAPSHOT_SOURCE, SNAPSHOT_TITLE, SNAPSHOT_URL, load_map_snapshot
 from .schemas import Category, IngestionOut, Precision, SourceOut, Verification, utc
 
 GDELT = "https://api.gdeltproject.org/api/v2/doc/doc"
@@ -56,11 +59,17 @@ def pair(lat: Any, lon: Any) -> tuple[float, float] | None:
 
 
 def source_list(
-    session: Session, demo: bool, max_age: int, keys: dict[str, str]
+    session: Session,
+    demo: bool,
+    max_age: int,
+    keys: dict[str, str],
+    providers: dict[str, tuple[str, str, float]],
+    area: str,
+    regional: bool,
 ) -> list[SourceOut]:
     result = []
     now = datetime.now(UTC)
-    for identifier, (title, url, _) in SOURCES.items():
+    for identifier, (title, url, _) in providers.items():
         state = session.get(SourceState, keys[identifier])
         expired = bool(
             state
@@ -81,6 +90,23 @@ def source_list(
                 cached=state.cached if state else False,
             )
         )
+    if regional:
+        snapshot_at = session.scalar(
+            select(func.max(MapFeature.retrieved_at)).where(
+                MapFeature.source == SNAPSHOT_SOURCE, MapFeature.location == area
+            )
+        )
+        if snapshot_at is not None:
+            result.append(
+                SourceOut(
+                    id=SNAPSHOT_SOURCE,
+                    title=SNAPSHOT_TITLE,
+                    url=SNAPSHOT_URL,
+                    status="available",
+                    last_success_at=snapshot_at,
+                    cached=True,
+                )
+            )
     result.append(
         SourceOut(id="community", title="Community reports", url=None, status="available")
     )
@@ -117,9 +143,24 @@ class Ingestor:
         self.transport = transport
         self.lock = Lock()
         self.requested: dict[str, float] = {}
+        self.rate_limited_until: dict[str, float] = {}
+
+    def providers(self) -> dict[str, tuple[str, str, float]]:
+        providers = SOURCES.copy()
+        if self.settings.regional_sources:
+            providers.update(LOCAL_NEWS_SOURCES)
+        if self.settings.open_meteo_api_key.get_secret_value().strip():
+            providers["open-meteo"] = (
+                "Open-Meteo (customer endpoint)",
+                "https://customer-api.open-meteo.com/v1/forecast",
+                1.0,
+            )
+        return providers
 
     def params(self, source: str) -> dict[str, str]:
         s = self.settings
+        if source in LOCAL_NEWS_SOURCES:
+            return {}
         if source == "gdelt":
             return {
                 "query": f'"{s.area}"',
@@ -144,21 +185,30 @@ class Ingestor:
         }
 
     def cache_key(self, source: str) -> str:
-        return hashlib.sha256(
-            json.dumps([SOURCES[source][1], self.params(source)], sort_keys=True).encode()
-        ).hexdigest()
+        request: list[Any] = [self.providers()[source][1], self.params(source)]
+        if source in LOCAL_NEWS_SOURCES:
+            request.append(self.settings.area)
+        return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
 
     def statuses(self, session: Session) -> list[SourceOut]:
+        providers = self.providers()
         return source_list(
             session,
             self.settings.demo,
             self.settings.stale_seconds,
-            {source: self.cache_key(source)[:30] for source in SOURCES},
+            {source: self.cache_key(source)[:30] for source in providers},
+            providers,
+            self.settings.area,
+            self.settings.regional_sources,
         )
 
     def fetch(self, client: httpx.Client, source: str) -> tuple[str, Fetch]:
-        _, url, gap = SOURCES[source]
+        _, url, gap = self.providers()[source]
         params = self.params(source)
+        if source == "open-meteo" and (
+            secret := self.settings.open_meteo_api_key.get_secret_value().strip()
+        ):
+            params["apikey"] = secret
         key = self.cache_key(source)
         with self.db.session() as session:
             cache = session.get(CacheEntry, key)
@@ -167,8 +217,9 @@ class Ingestor:
         age = (datetime.now(UTC) - utc(cache.retrieved_at)).total_seconds() if cache else math.inf
         if cache and age < self.settings.cache_seconds:
             return key, Fetch(cache.body, utc(cache.retrieved_at), cached=True)
-        error = "upstream unavailable"
-        for attempt in range(2):
+        paused = self.rate_limited_until.get(source, 0) > time.monotonic()
+        error = "waiting after upstream rate limit" if paused else "upstream unavailable"
+        for attempt in range(0 if paused else 2):
             earliest = self.requested.get(source, -math.inf) + gap
             while (remaining := earliest - time.perf_counter()) > 0:
                 time.sleep(remaining)
@@ -182,7 +233,11 @@ class Ingestor:
                         payload.extend(chunk)
                         if len(payload) > 2_000_000 or time.perf_counter() > deadline:
                             raise ValueError("response limit exceeded")
-                body = json.loads(payload)
+                body = (
+                    parse_rss(source, payload, self.settings.area)
+                    if source in LOCAL_NEWS_SOURCES
+                    else json.loads(payload)
+                )
                 now = datetime.now(UTC)
                 payload_error = self.payload_error(source, body, now)
                 if payload_error is None:
@@ -193,7 +248,20 @@ class Ingestor:
                 error = f"upstream HTTP {code}"
                 if code not in {408, 429, 500, 502, 503, 504}:
                     break
-                if code == 429 or "retry-after" in exc.response.headers:
+                retry_after = exc.response.headers.get("retry-after", "")
+                if code == 429 or retry_after:
+                    delay = 900.0
+                    try:
+                        delay = (
+                            float(retry_after)
+                            if retry_after.isdecimal()
+                            else (
+                                utc(parsedate_to_datetime(retry_after)) - datetime.now(UTC)
+                            ).total_seconds()
+                        )
+                    except (ValueError, TypeError, OverflowError):
+                        pass
+                    self.rate_limited_until[source] = time.monotonic() + max(60, min(delay, 86400))
                     break
             except (httpx.RequestError, ValueError, RecursionError):
                 error = "upstream timed out or returned an invalid response"
@@ -223,6 +291,8 @@ class Ingestor:
     def valid(source: str, body: Any) -> bool:
         if not isinstance(body, dict) or body.get("error") or body.get("remark"):
             return False
+        if source in LOCAL_NEWS_SOURCES:
+            return valid_local_news_body(source, body)
         if source == "gdelt":
             return isinstance(body.get("articles"), list)
         if source == "osm":
@@ -246,7 +316,11 @@ class Ingestor:
         if fetch.body is None or fetch.retrieved_at is None:
             return
         observed = fetch.retrieved_at
-        provenance: dict[str, Any] = {"endpoint": SOURCES[source][1], "query": self.params(source)}
+        if source in LOCAL_NEWS_SOURCES:
+            yield from local_news_signals(source, fetch.body, observed, self.settings.area)
+            return
+        endpoint = self.providers()[source][1]
+        provenance: dict[str, Any] = {"endpoint": endpoint, "query": self.params(source)}
         common: dict[str, Any] = {
             "location": self.settings.area,
             "precision": Precision.AREA,
@@ -295,7 +369,7 @@ class Ingestor:
                 lat=self.settings.lat,
                 lon=self.settings.lon,
                 observed_at=when,
-                source_url=str(httpx.URL(WEATHER, params=self.params(source))),
+                source_url=str(httpx.URL(endpoint, params=self.params(source))),
                 provenance={
                     **provenance,
                     "time_basis": "model time",
@@ -393,7 +467,7 @@ class Ingestor:
                 transport=self.transport,
                 headers={"User-Agent": "KITE-Backend/0.1"},
             ) as client:
-                for source in SOURCES:
+                for source in self.providers():
                     key, result = self.fetch(client, source)
                     with self.db.session() as session:
                         state = session.get(SourceState, key[:30]) or SourceState(id=key[:30])
@@ -420,9 +494,20 @@ class Ingestor:
                                         MapFeature.location == self.settings.area,
                                     )
                                 )
-                                for feature in self.features(result):
+                                features = list(self.features(result))
+                                for feature in features:
                                     session.merge(feature)
                                     upserted += 1
+                                if features and self.settings.regional_sources:
+                                    session.execute(
+                                        delete(MapFeature).where(
+                                            MapFeature.source == SNAPSHOT_SOURCE,
+                                            MapFeature.location == self.settings.area,
+                                        )
+                                    )
+                        if source == "osm" and self.settings.regional_sources:
+                            session.flush()
+                            upserted += load_map_snapshot(session, self.settings)
                         session.add(state)
                         session.execute(
                             delete(CacheEntry).where(

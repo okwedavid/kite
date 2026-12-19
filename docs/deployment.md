@@ -18,6 +18,12 @@ Back up SQLite with its online backup API or stop the stack and copy the entire 
 4. Free API instances may sleep and their local disk is ephemeral. Reports, briefs, history, and any manually generated model artifacts can disappear; this is a disposable demo. For persistence, choose a plan with a mounted writable disk and set `KITE_DATABASE_URL` and the artifact path on that disk. Verify ownership, restart survival, backup/restore, memory capacity, and a cold-start baseline. Start without scheduler, then enable it at a conservative provider-compatible interval if authorized. Review [provider terms](data-engineering.md) before hosting or commercial use.
 5. The standalone image does not trust client forwarding headers. Behind a shared hosted proxy the report quota may be shared. Configure a trusted edge/proxy plan and operator moderation before inviting real public submissions; do not expose admin secrets, automatic reports, or unscreened sensitive content as public intelligence.
 
+## Port Harcourt regional sources
+
+Docker enables `KITE_REGIONAL_SOURCES=true` by default. Set it explicitly for native Uvicorn if you want the Channels Television, Premium Times and NEMA feeds and bundled map fallback. The fallback loads at startup and is replaced by a successful nonempty Overpass refresh. See [snapshot coverage and attribution](map-snapshot.md) and [feed coverage](local-news.md). Publisher headlines and agency publications are not verified incidents or emergency alerts.
+
+Without a key, weather still uses the public Open-Meteo endpoint. If you subscribe to Open-Meteo, set `KITE_OPEN_METEO_API_KEY` only in the backend environment and redeploy. Do not add any key to `VITE_*` variables or Git. Avoid HTTP client INFO/debug request URL logging on deployments using the customer endpoint: Open-Meteo authenticates via a query parameter. No paid account or disk is provisioned by this code. The bundled map survives free-tier restarts as part of the image; fetched history and community submissions still need a persistent writable disk for durability.
+
 ## Operating checks
 
 - `/api/v1/health` is process liveness; `/api/v1/ready` checks the database. A ready process can still have degraded upstreams.

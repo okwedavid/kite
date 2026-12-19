@@ -41,6 +41,7 @@ from .db import (
     published_signal,
 )
 from .fixtures import seed
+from .map_snapshot import load_map_snapshot
 from .ml import evaluation
 from .schemas import (
     AnomalyOut,
@@ -120,6 +121,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         db.create()
+        if config.regional_sources:
+            with db.session() as session:
+                load_map_snapshot(session, config)
+                session.commit()
         if config.demo:
             with db.session() as session:
                 session.execute(text("BEGIN IMMEDIATE"))
@@ -191,7 +196,7 @@ def create_app(
             session.execute(select(Signal.id).limit(1))
         except SQLAlchemyError as exc:
             raise HTTPException(503, "Database is not ready") from exc
-        sources = ingestion.statuses(session)[:3]
+        sources = [s for s in ingestion.statuses(session) if s.status != "available"]
         return {
             "status": "ready",
             "demo": config.demo,

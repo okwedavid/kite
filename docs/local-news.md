@@ -1,0 +1,7 @@
+# Port Harcourt and Rivers State feeds
+
+With `KITE_REGIONAL_SOURCES=true`, the existing ingestion scheduler also fetches the public RSS feeds published by [Channels Television](https://www.channelstv.com/feed/), [Premium Times for Rivers State](https://www.premiumtimesng.com/tag/rivers-state/feed), and [NEMA Nigeria](https://nema.gov.ng/feed/). No key is required. An upstream feed can be healthy and still return no local matches. GDELT remains available as a separate source.
+
+KITE matches Rivers State and Port Harcourt place names in feed headlines, tags and excerpts. Excerpts are used for matching only; records keep the headline, canonical publisher link, publication time, retrieval time and match basis. A Rivers State story is not necessarily about the city itself. No coordinates or incident times are inferred. Reports and agency publications are `UNVERIFIED` signals; a NEMA publication is not necessarily an active emergency alert. No article bodies are copied. Review publisher terms before bulk redistribution or commercial reuse.
+
+The feed fetcher uses fixed HTTPS endpoints, caps response size and processing, and retains existing observations when a provider fails. Polling can pause after rate limits; a failed or empty feed does not mean no incident occurred. In the first integrated local ingestion check, all three feeds were reachable, and Premium Times yielded 15 regional items. Channels and NEMA yielded no matches on that run.
