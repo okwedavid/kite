@@ -1,6 +1,8 @@
-import { useState, type FormEvent } from 'react'
-import { ArrowRight, BookOpen, Crosshair, ListFilter, Plus, Radar, Search, ShieldCheck, SlidersHorizontal, Sparkles } from 'lucide-react'
-import { api, asRecord, dateLabel, label, queryString, regionalCenter, useApi, type Listing, type RecordData, type Signal } from './api'
+import { useId, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
+import { ArrowRight, BookOpen, Crosshair, ListFilter, MessageCircle, Plus, Radar, Search, ShieldCheck, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { api, asRecord, dateLabel, label, queryString, regionalCenter, safeLink, useApi, type Listing, type RecordData, type Signal } from './api'
+import { Chat } from './chat'
 import { Category, CategoryOptions, DetailFields, PageIntro, Pager, Panel, RecordCards, SignalDetails, State, Status } from './ui'
 
 const limit = 12
@@ -35,7 +37,7 @@ export function Stream({ signalId = '' }: { signalId?: string } = {}) {
     </form>{validation && <p className="inline-error" role="alert">{validation}</p>}</Panel>
     <div className="split"><Panel title="Incoming signals" subtitle={list.data ? `${list.data.total} matching signals` : 'Observation feed'}>
       <State {...list} retry={list.reload} empty={list.data?.items.length === 0 ? 'No signals match these filters.' : undefined}><div className="rows">{list.data?.items.map(signal => <button className="data-row" key={signal.id} aria-pressed={String(activeId) === String(signal.id)} onClick={() => setSelection(signal)}><div><strong>{signal.title}</strong><small>{signal.location} · {dateLabel(signal.observed_at)}</small></div><Category value={signal.category} /><ArrowRight size={16} /></button>)}</div>{list.data && <Pager offset={offset} limit={limit} total={list.data.total} change={setOffset} />}</State>
-    </Panel><Panel title="Signal details" action={<Crosshair size={18} />}>{activeSignal && <SignalDetails signal={activeSignal} />}<State loading={detail.loading} error={detail.error} retry={detail.reload} empty={!activeId ? 'Select a signal to see its provenance.' : undefined}>{activeSignal && <a className="button primary" href={`#briefs?signal=${encodeURIComponent(activeId)}`}>Investigate signal <ArrowRight size={16} /></a>}</State></Panel></div></>
+    </Panel><Panel title="Signal details" action={<Crosshair size={18} />}>{activeSignal && <SignalDetails signal={activeSignal} />}<State loading={detail.loading} error={detail.error} retry={detail.reload} empty={!activeId ? 'Select a signal to see its provenance.' : undefined}>{activeSignal && <div className="signal-actions"><a className="button primary" href={`#briefs?signal=${encodeURIComponent(activeId)}`}>Investigate signal <ArrowRight size={16} /></a><a className="button" href={`#chat?signal=${encodeURIComponent(activeId)}`}><MessageCircle size={16} aria-hidden="true" /> Ask about this signal</a></div>}</State></Panel></div></>
 }
 
 const percent = (value: unknown) => typeof value === 'number' ? `${(value * 100).toFixed(1)}%` : 'Not available'
@@ -61,11 +63,17 @@ function AnomalyFindings({ records, analysisStatus }: { records: RecordData[]; a
   </>
 }
 
-export function Patterns() {
+function Analytics() {
   const clusters = useApi<Listing>('/clusters')
   const anomalies = useApi<Listing>('/anomalies')
   const evaluation = useApi<RecordData>('/models/evaluation')
-  return <><PageIntro index="03" kicker="ANALYTICAL WORKBENCH" title="Pattern Lab">Explore clusters, unusual observations, and the available evidence on model performance.</PageIntro><div className="tabular-grid">{[{ title: 'Spatial clusters', subtitle: 'Groups of related observations', data: clusters }, { title: 'Anomalies', subtitle: 'Observations flagged as unusual', data: anomalies }].map(({ title, subtitle, data }) => <Panel key={title} title={title} subtitle={data.data ? `${subtitle} · ${data.data.total ?? data.data.items?.length ?? 0} found` : subtitle} action={<Radar size={19} />}><State {...data} retry={data.reload}>{data === anomalies ? <AnomalyFindings records={anomalies.data?.items ?? []} analysisStatus={anomalies.headers?.get('X-KITE-Analysis-Status')} /> : <RecordCards value={data.data} empty="No clusters listed. Cluster coverage is unknown." />}</State></Panel>)}</div><Panel title="Model evaluation" subtitle="Metrics and validation notes returned by the service." action={<BookOpen size={19} />}><State {...evaluation} retry={evaluation.reload}><ModelEvaluation data={evaluation.data} /></State></Panel></>
+  return <><div className="tabular-grid">{[{ title: 'Spatial clusters', subtitle: 'Groups of related observations', data: clusters }, { title: 'Anomalies', subtitle: 'Observations flagged as unusual', data: anomalies }].map(({ title, subtitle, data }) => <Panel key={title} title={title} subtitle={data.data ? `${subtitle} · ${data.data.total ?? data.data.items?.length ?? 0} found` : subtitle} action={<Radar size={19} />}><State {...data} retry={data.reload}>{data === anomalies ? <AnomalyFindings records={anomalies.data?.items ?? []} analysisStatus={anomalies.headers?.get('X-KITE-Analysis-Status')} /> : <RecordCards value={data.data} empty="No clusters listed. Cluster coverage is unknown." />}</State></Panel>)}</div><Panel title="Model evaluation" subtitle="Metrics and validation notes returned by the service." action={<BookOpen size={19} />}><State {...evaluation} retry={evaluation.reload}><ModelEvaluation data={evaluation.data} /></State></Panel></>
+}
+
+export function ChatWorkspace({ signalId = '' }: { signalId?: string } = {}) {
+  const [showAnalytics, setShowAnalytics] = useState(false)
+  return <><PageIntro index="03" kicker="INTELLIGENCE Q&A" title="Chat">Ask about regional observations and follow citations back to the evidence.</PageIntro><Chat signal_id={signalId || undefined} />
+    <details className="panel source-registry" onToggle={event => { if (event.currentTarget.open) setShowAnalytics(true) }}><summary>Explore raw analytics</summary>{showAnalytics && <Analytics />}</details></>
 }
 
 const ranges = [
@@ -123,27 +131,53 @@ export function Simulations() {
     try { setResult(await api('/simulations', { method: 'POST', body: JSON.stringify({ ...input, lat: Number(data.get('lat')), lon: Number(data.get('lon')) }) })) }
     catch (cause) { setError(errorText(cause)) } finally { setPending(false) }
   }
+  const simulationId = label(result?.id, '')
   return <><PageIntro index="04" kicker="SCENARIO PLANNING" title="What-If Studio">Compare a hypothetical scenario against its baseline. Results are planning aids, not forecasts.</PageIntro><div className="tabular-grid"><Panel title="Scenario inputs" subtitle="Adjust the conditions and coordinates. The default center is Port Harcourt." action={<SlidersHorizontal size={19} />}><form className="stack-form" onSubmit={submit}>
     {ranges.map(({ key, title, min, max, step, unit }) => <label key={key}><span className="range-label"><span>{title}</span><output>{unit === '%' ? Math.round(input[key] * 100) : input[key]}{unit}</output></span><input type="range" min={min} max={max} step={step} value={input[key]} onChange={event => setInput({ ...input, [key]: Number(event.target.value) })} /></label>)}
     <div className="field-pair"><label>Latitude<input name="lat" type="number" min="-90" max="90" step="any" required defaultValue={regionalCenter.lat} /></label><label>Longitude<input name="lon" type="number" min="-180" max="180" step="any" required defaultValue={regionalCenter.lon} /></label></div><button className="button primary" disabled={pending}><Sparkles size={17} /> Run simulation</button>
-  </form></Panel><Panel title="Simulation results" subtitle="Compare outcomes and read the model limitations."><State loading={pending} error={error} empty={!result ? 'Run a simulation to compare results.' : undefined}>{result && <ScenarioResults result={result} />}</State></Panel></div></>
+  </form></Panel><Panel title="Simulation results" subtitle="Compare outcomes and read the model limitations."><State loading={pending} error={error} empty={!result ? 'Run a simulation to compare results.' : undefined}>{result && <ScenarioResults result={result} />}</State></Panel></div>{simulationId && <Chat key={simulationId} simulation_id={simulationId} />}</>
 }
 
 function BriefContents({ brief }: { brief: RecordData }) {
+  const [visible, setVisible] = useState(1)
+  const evidenceId = useId()
   const assessment = asRecord(brief.assessment)
   const findings = assessment.findings ?? brief.findings
-  const evidence = Array.isArray(brief.evidence) ? brief.evidence : []
-  const evidenceTargets = new Map(evidence.flatMap((item, index) => {
-    const id = label(asRecord(item).id, '')
-    return id ? [[id, `brief-evidence-${index}`] as const] : []
-  }))
-  const targetFor = (id: string) => evidenceTargets.get(id)
-  return <div className="investigation"><div className="flex flex-wrap gap-2"><Category value={brief.category} /><Status value={brief.status} /></div><h3 className="result-title">{label(brief.title, 'Untitled brief')}</h3>
-    <DetailFields record={brief} omit={['title', 'status', 'category', 'evidence', 'trace', 'findings', 'assessment']} />
-    {findings != null && <><h3 className="subheading">Findings</h3><RecordCards value={findings} empty="No findings returned." referenceTarget={targetFor} /></>}
-    {Object.keys(assessment).length > 0 && <details className="source-registry"><summary>Assessment details</summary><DetailFields record={assessment} omit={['findings']} /></details>}
-    <h3 className="subheading">Evidence</h3><RecordCards value={brief.evidence} empty="No evidence returned." anchorId={record => targetFor(label(record.id, ''))} />
-    <h3 className="subheading">Investigation trace</h3><RecordCards value={brief.trace} empty="No trace returned." referenceTarget={targetFor} />
+  const firstFinding = Array.isArray(findings) ? asRecord(findings[0]) : {}
+  const summary = label(asRecord(brief.summary).text ?? brief.summary, label(firstFinding.statement, 'No summary was returned for this brief.'))
+  const evidence = Array.isArray(brief.evidence) ? brief.evidence.map(asRecord) : []
+  const signalId = label(brief.signal_id, '')
+  const origin = evidence.find(item => asRecord(item.citation).role === 'origin') ?? evidence[0]
+  const source = safeLink(origin?.source_url ?? asRecord(origin?.citation).source_url)
+  const targetId = (index: number) => `${evidenceId}-${index}`
+  function reveal(index: number, count: number) {
+    if (visible <= index) flushSync(() => setVisible(Math.max(index + 1, count)))
+    document.getElementById(targetId(index))?.focus()
+  }
+  function recordsWithReferences(records: unknown, empty: string) {
+    if (!Array.isArray(records) || !records.length) return <RecordCards value={records} empty={empty} />
+    return <div className="record-list">{records.map((item, index) => {
+      const { evidence_ids, ...record } = asRecord(item)
+      const ids = Array.isArray(evidence_ids) ? [...new Set(evidence_ids.map(id => label(id, '')).filter(Boolean))] : []
+      return <div key={index}><RecordCards value={[Object.keys(record).length ? record : item]} empty={empty} />
+        {ids.length > 0 && <div className="references"><span>Evidence references</span><ul>{ids.map(id => {
+          const target = evidence.findIndex(entry => label(entry.id, '') === id)
+          return <li key={id}>{target >= 0 ? <button className="reference-link" type="button" onClick={() => reveal(target, target + 1)}>{id}</button> : <span>{id} (not in this brief)</span>}</li>
+        })}</ul></div>}
+      </div>
+    })}</div>
+  }
+  return <div className="investigation brief-evidence"><div className="flex flex-wrap gap-2"><Category value={brief.category} /><Status value={brief.status} /></div><h3 className="result-title">{label(brief.title, 'Untitled brief')}</h3>
+    <section><h3>Summary</h3><p className="brief-summary">{summary}</p>
+      <div className="signal-actions">{signalId && <a className="reference-link" href={`#signals?signal=${encodeURIComponent(signalId)}`}>View original signal</a>}{source && <a className="reference-link" href={source} target="_blank" rel="noreferrer">Open original source</a>}</div>
+      {brief.demo === true && <p className="analysis-note">Synthetic demonstration; these are not real events.</p>}
+    </section>
+    <section><h3>Evidence</h3><div className="record-list" id={evidenceId}>{evidence.length ? evidence.slice(0, visible).map((item, index) => <RecordCards key={index} value={[item]} empty="No evidence returned." anchorId={() => targetId(index)} />) : <State empty="No evidence returned." />}</div></section>
+    {visible < evidence.length && <button className="button small" type="button" aria-controls={evidenceId} onClick={() => reveal(visible, visible + 3)}>View more evidence ({evidence.length - visible})</button>}
+    <details className="source-registry"><summary>Investigation trace</summary>{recordsWithReferences(brief.trace, 'No trace returned.')}
+      {findings != null && <><h3 className="subheading">Findings</h3>{recordsWithReferences(findings, 'No findings returned.')}</>}
+      <DetailFields record={assessment} omit={['findings']} /><DetailFields record={brief} omit={['title', 'status', 'category', 'evidence', 'trace', 'findings', 'assessment', 'summary']} />
+    </details>
   </div>
 }
 
@@ -157,6 +191,7 @@ export function Briefs({ signalId }: { signalId: string }) {
   const [error, setError] = useState('')
   const detail = useApi<RecordData>(selected ? `/briefs/${encodeURIComponent(selected)}` : null)
   const brief = detail.data ?? generated
+  const briefId = label(brief?.id, '')
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const id = String(new FormData(event.currentTarget).get('signal_id') ?? '').trim()
@@ -170,7 +205,7 @@ export function Briefs({ signalId }: { signalId: string }) {
   return <><PageIntro index="05" kicker="EVIDENCE & TRACEABILITY" title="Intelligence Brief">Generate an investigation from a signal, then review its evidence and trace before drawing conclusions.</PageIntro>
     <Panel title="Generate investigation" subtitle="Choose a recent signal ID or enter a known ID."><form className="filters" onSubmit={submit}><label>Signal ID<input name="signal_id" list="brief-signals" defaultValue={signalId} required placeholder="Signal ID" /></label><datalist id="brief-signals">{signals.data?.items.map(signal => <option value={signal.id} key={signal.id}>{signal.title}</option>)}</datalist><button className="button primary" disabled={pending}><Sparkles size={16} />{pending ? 'Generating…' : 'Generate brief'}</button></form>{error && <p role="alert" className="inline-error">{error}</p>}</Panel>
     <div className="split brief-split"><Panel title="Brief library"><State {...list} retry={list.reload} empty={list.data?.items.length === 0 ? 'No briefs yet.' : undefined}><div className="rows">{list.data?.items.map(item => <button className="data-row" key={label(item.id)} aria-pressed={selected === label(item.id)} onClick={() => { setGenerated(undefined); setSelected(label(item.id, '')) }}><div><strong>{label(item.title, 'Untitled brief')}</strong><small>{label(item.area, 'Area not specified')}</small></div><ArrowRight size={16} /></button>)}</div>{list.data && <Pager limit={limit} offset={offset} total={list.data.total} change={setOffset} />}</State></Panel>
-    <Panel title="Investigation details"><State loading={!brief && detail.loading} error={!brief ? detail.error : undefined} retry={detail.reload} empty={!brief && !selected ? 'Select or generate a brief to review it.' : undefined}>{brief && <BriefContents brief={brief} />}</State></Panel></div></>
+    <div><Panel title="Investigation details"><State loading={!brief && detail.loading} error={!brief ? detail.error : undefined} retry={detail.reload} empty={!brief && !selected ? 'Select or generate a brief to review it.' : undefined}>{brief && <BriefContents key={briefId} brief={brief} />}</State></Panel>{briefId && <Chat key={briefId} brief_id={briefId} />}</div></div></>
 }
 
 function ReportReview({ report, onReviewed }: { report: RecordData; onReviewed: (updated: RecordData) => void }) {

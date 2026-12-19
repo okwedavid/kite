@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "vitest run screens.test.tsx --environment jsdom",
+    "test": "vitest run screens.test.tsx map.test.tsx --environment jsdom",
     "test:e2e": "playwright test",
     "test:e2e:live": "node --experimental-strip-types live-runner.ts",
     "lint": "eslint .",

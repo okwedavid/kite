@@ -28,6 +28,7 @@ from .analytics import (
     simulate,
 )
 from .body_limit import BodyLimit
+from .chat import answer_chat
 from .config import Settings
 from .db import (
     Brief,
@@ -47,6 +48,8 @@ from .schemas import (
     AnomalyOut,
     BriefOut,
     Category,
+    ChatIn,
+    ChatOut,
     ClusterOut,
     EvaluationOut,
     Identifier,
@@ -206,6 +209,16 @@ def create_app(
     @router.get("/sources")
     def get_sources(session: Conn, paging: Paging) -> Page[SourceOut]:
         return page(ingestion.statuses(session), paging)
+
+    @router.post("/chat")
+    def post_chat(payload: ChatIn, session: Conn) -> ChatOut:
+        try:
+            session.execute(text("BEGIN"))
+            return answer_chat(
+                session, payload, demo=config.demo, sources=lambda: ingestion.statuses(session)
+            )
+        except SQLAlchemyError as exc:
+            raise HTTPException(503, "Stored evidence is temporarily unavailable") from exc
 
     @router.get("/signals")
     def get_signals(

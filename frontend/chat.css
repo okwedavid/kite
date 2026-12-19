@@ -1,0 +1,17 @@
+.chat,.chat-log,.chat-citations,.brief-evidence{display:grid;gap:12px}
+.chat-log{max-height:min(55vh,36rem);overflow:auto;align-content:start;overscroll-behavior:contain;padding:3px}
+.chat-log:empty{display:none}
+.chat-log:focus-visible{outline:2px solid var(--jade);outline-offset:2px}
+.chat-message{min-width:0;max-width:min(100%,75ch);padding:12px;border:1px solid var(--line);border-radius:9px;background:#172622;overflow-wrap:anywhere}
+.chat-question{justify-self:end;background:#20382e}
+.chat-message strong{display:block;margin-bottom:4px;color:var(--jade);font-size:12px}
+.chat-message p,.brief-summary{white-space:pre-wrap;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.chat-citations{gap:6px;margin-top:10px;padding:8px 0 0;border-top:1px solid var(--line);list-style:none;color:var(--muted);font-size:12px}
+.chat-citations li,.chat-citations li>div,.chat-prompts,.chat-error,.signal-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.chat-citations a svg{display:inline}
+.chat-form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.chat-prompts .button{white-space:normal;text-align:start}
+.chat-context{font-size:13px;color:var(--muted)}
+.brief-evidence .button{justify-self:start}
+.brief-evidence section{min-width:0}
+@media(max-width:460px){.chat-form{grid-template-columns:minmax(0,1fr)}.chat-form>.button{justify-self:start}}

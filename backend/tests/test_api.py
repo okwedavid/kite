@@ -47,7 +47,8 @@ def test_live_empty_contract() -> None:
         assert client.post("investigations", json={"signal_id": "missing"}).status_code == 404
         assert client.post("ingestion", headers=ADMIN).status_code == 503
         routes = client.get("http://testserver/openapi.json").json()["paths"]
-        assert len(routes) == 16
+        assert len(routes) == 17
+        assert "post" in routes[f"{PREFIX}/chat"]
         assert "post" in routes[f"{PREFIX}/reports"]
         assert "patch" in routes[f"{PREFIX}/reports/{{id}}"]
 

@@ -122,6 +122,25 @@ class InvestigationIn(Input):
     signal_id: Identifier
 
 
+class ChatIn(Input):
+    question: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    signal_id: Identifier | None = None
+    brief_id: Identifier | None = None
+    simulation_id: Identifier | None = None
+
+
+class ChatCitation(Model):
+    label: Annotated[str, StringConstraints(min_length=1, max_length=180)]
+    url: str | None = None
+    signal_id: str | None = None
+
+
+class ChatOut(Model):
+    answer: str
+    citations: list[ChatCitation] = Field(default_factory=list, max_length=6)
+    suggestions: list[str] = Field(default_factory=list, max_length=3)
+
+
 ToolName = Literal[
     "signal", "related", "weather", "infrastructure", "clusters", "anomalies", "classification"
 ]

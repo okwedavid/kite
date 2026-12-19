@@ -1,25 +1,25 @@
 import { lazy, StrictMode, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, AudioLines, ChevronRight, CircleHelp, Compass, FileText, FlaskConical, Layers3, Radio, UsersRound } from 'lucide-react'
+import { Activity, AudioLines, ChevronRight, CircleHelp, Compass, FileText, Layers3, MessageCircle, Radio, UsersRound } from 'lucide-react'
 import { motion, MotionConfig } from 'framer-motion'
 import { useApi, type RecordData } from './api'
 import { State } from './ui'
-import { Briefs, Community, Patterns, Simulations, Stream } from './screens'
+import { Briefs, ChatWorkspace, Community, Simulations, Stream } from './screens'
 import './styles.css'
 
 const LivingMap = lazy(() => import('./map'))
 const routes = [
   { id: 'map', name: 'Living Map', icon: Layers3 },
   { id: 'signals', name: 'Signal Stream', icon: AudioLines },
-  { id: 'patterns', name: 'Pattern Lab', icon: FlaskConical },
+  { id: 'chat', name: 'Chat', icon: MessageCircle },
   { id: 'what-if', name: 'What-If Studio', icon: Activity },
   { id: 'briefs', name: 'Intelligence Brief', icon: FileText },
   { id: 'community', name: 'Community Pulse', icon: UsersRound },
 ] as const
-const screens = { map: LivingMap, signals: Stream, patterns: Patterns, 'what-if': Simulations, briefs: Briefs, community: Community }
+const screens = { map: LivingMap, signals: Stream, chat: ChatWorkspace, 'what-if': Simulations, briefs: Briefs, community: Community }
 function getRoute() {
   const [page, params] = window.location.hash.slice(1).split('?')
-  return { route: routes.find(route => route.id === page) ?? routes[0], params: new URLSearchParams(params) }
+  return { route: routes.find(route => route.id === (page === 'patterns' ? 'chat' : page)) ?? routes[0], params: new URLSearchParams(params) }
 }
 function App() {
   const [location, setLocation] = useState(getRoute)

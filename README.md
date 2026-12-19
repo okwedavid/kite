@@ -29,7 +29,7 @@ Open `http://127.0.0.1:5173`. On macOS/Linux use `export KITE_DEMO=true KITE_DAT
 
 1. **Living Map**: select a feature and inspect precision, retrieval time, and its source. The feature list also works without WebGL.
 2. **Signal Stream**: filter for `Synthetic` and open a record. Follow **Investigate signal** into **Intelligence Briefs**; generate a brief, inspect the seven-step trace, and distinguish cited observations from contextual findings. The demo classifier can abstain.
-3. **Pattern Lab**: inspect clusters, anomaly coverage, and the held-out classifier metrics. Those metrics are only for synthetic examples.
+3. **Chat**: ask about a local incident or follow up on a cited record. KITE answers from stored evidence without an external LLM or API key. Expand **Explore raw analytics** to see clusters, anomaly coverage, and model metrics.
 4. **Community Pulse**: submit a fictional observation against the local demo. It starts `UNVERIFIED`. Admin review requires `KITE_ADMIN_TOKEN` configured on the server before startup; enter that token only in a trusted deployment.
 5. **What-If Studio**: change input values and compare against the baseline. Proximity is not impact, and the index is not a prediction.
 
