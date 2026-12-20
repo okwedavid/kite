@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session
 
 from .analytics import EVENT
 from .db import Brief, Conversation, ConversationTurn, Signal, SimulationRun, published_signal
+from .intelligence_query import Intent, QueryPlan, parse_query
+from .intelligence_rules import run_intelligence
 from .local_news import LOCAL_NEWS_SOURCES
 from .schemas import (
     BriefOut,
@@ -991,8 +993,25 @@ def answer_chat(
     sources: Callable[[], list[SourceOut]],
     prior_signal_ids: Sequence[str] = (),
     search_question: str | None = None,
+    plan: QueryPlan | None = None,
+    now: datetime | None = None,
 ) -> ChatOut:
+    now = now or datetime.now(UTC)
     question = search_question or payload.question
+    if not (chat_context(payload) or prior_signal_ids):
+        if len(question) <= 80 and re.fullmatch(r"[\w.-]+", question):
+            direct = session.scalar(signal_query(demo).where(Signal.id == question))
+            if direct is not None:
+                return ChatOut(
+                    answer=signal_summary(direct, detail=True),
+                    citations=[signal_citation(direct)],
+                    blocks=[signals_block("Matching signal", [direct])],
+                    suggestions=["Find related signals", "Compare sources for this signal"],
+                )
+        query_plan = plan or parse_query(question, now)
+        analytical = run_intelligence(session, query_plan, demo=demo, now=now)
+        if analytical is not None:
+            return analytical
     raw = set(words(question))
     terms = tokens(question)
     sections: list[str] = []
@@ -1246,6 +1265,17 @@ def persist_conversation_turn(
         return ChatMessage.model_validate(existing.message)
 
     requested = ChatIn(question=payload.question, **chat_context(payload))
+    now = datetime.now(UTC)
+    previous_plan = None
+    previous = session.scalar(history_query(key, demo).limit(1))
+    if previous is not None and isinstance(previous.message, dict):
+        stored_plan = previous.message.get("_intelligence")
+        if isinstance(stored_plan, dict):
+            try:
+                previous_plan = QueryPlan.from_dict(stored_plan)
+            except (TypeError, ValueError, OverflowError):
+                pass
+    plan = parse_query(requested.question, now, previous_plan)
     effective = requested
     prior_signal_ids: list[str] = []
     search_question = None
@@ -1253,6 +1283,12 @@ def persist_conversation_turn(
         context, prior_signal_ids, search_question = inherited_context(
             session, key, requested.question, demo
         )
+        if (
+            plan.intent not in {Intent.SEARCH, Intent.RELATED, Intent.CONFLICT}
+            or plan.category
+            or plan.status
+        ):
+            context, prior_signal_ids, search_question = ChatContext(), [], None
         if context:
             effective = ChatIn(question=requested.question, **context)
     try:
@@ -1263,6 +1299,8 @@ def persist_conversation_turn(
             sources=sources,
             prior_signal_ids=prior_signal_ids,
             search_question=search_question,
+            plan=plan if not search_question else None,
+            now=now,
         )
     except HTTPException as exc:
         if effective is requested or exc.status_code not in {404, 409}:
@@ -1280,7 +1318,7 @@ def persist_conversation_turn(
             client_id=payload.id,
             request_hash=signature,
             demo=demo,
-            message=message.model_dump(mode="json"),
+            message={**message.model_dump(mode="json"), "_intelligence": plan.to_dict()},
         )
     )
     session.flush()

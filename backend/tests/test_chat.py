@@ -657,6 +657,80 @@ def test_conversation_turn_errors_recover_and_history_is_bounded(
         ] == ["2", "3"]
 
 
+def test_conversation_carries_analytical_scope_between_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 12, 16, 12, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "Clock":
+            return cls.fromtimestamp(now.timestamp(), tz)
+
+    monkeypatch.setattr(chat, "datetime", Clock)
+    url = f"sqlite:///{tmp_path / 'analytics-conversation.db'}"
+    db = Database(url)
+    db.create()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
+    with db.session() as session:
+        session.add_all(
+            [
+                signal(
+                    "safety-current",
+                    "Roadside safety report",
+                    1,
+                    category="safety",
+                    location="Rivers State",
+                    observed_at=start,
+                ),
+                signal(
+                    "safety-prior",
+                    "Alleged disruption at a council meeting",
+                    1,
+                    category="safety",
+                    location="Rivers State",
+                    observed_at=start - timedelta(days=2),
+                ),
+                signal(
+                    "unrelated",
+                    "Facility safety bulletin",
+                    1,
+                    category="safety",
+                    location="Abuja",
+                    observed_at=start,
+                ),
+            ]
+        )
+        session.commit()
+    with TestClient(create_app(Settings(database_url=url))) as client:
+        headers = bearer(secrets.token_hex(32))
+        for identifier, question in [
+            ("first", "What are the latest developments in Rivers State?"),
+            ("second", "What about security?"),
+            ("third", "Compare it with last week."),
+        ]:
+            turn = completed(
+                read_stream(
+                    client, CONVERSATION, {"id": identifier, "question": question}, headers=headers
+                )
+            )
+            assert "_intelligence" not in turn
+            if identifier == "second":
+                assert {ref["signal_id"] for ref in turn["reply"]["citations"]} == {
+                    "safety-current",
+                    "safety-prior",
+                }
+            if identifier == "third":
+                assert {ref["signal_id"] for ref in turn["reply"]["citations"]} == {
+                    "safety-current",
+                    "safety-prior",
+                }
+                assert any(block["type"] == "table" for block in turn["reply"]["blocks"])
+        assert client.get(CONVERSATION, headers=bearer(secrets.token_hex(32))).json() == {
+            "messages": []
+        }
+
+
 def test_conversation_demo_history_does_not_leak_into_live(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'demo-conversation.db'}"
     headers = bearer(secrets.token_hex(32))
