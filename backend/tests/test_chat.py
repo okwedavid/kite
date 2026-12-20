@@ -123,6 +123,65 @@ def test_chat_search_ranking_boundaries_visibility_and_latest(tmp_path: Path) ->
     db.engine.dispose()
 
 
+def test_chat_date_filter_precedes_candidate_limit_and_matches_place_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat, "CANDIDATE_LIMIT", 3)
+    url = f"sqlite:///{tmp_path / 'date-search.db'}"
+    db = Database(url)
+    db.create()
+    start = datetime(2024, 7, 2, tzinfo=UTC)
+    with db.session() as session:
+        session.add_all(
+            [
+                *(signal(f"fresh-{i}", f"Flooding bulletin {i}", i) for i in range(1, 6)),
+                signal(
+                    "start",
+                    "Flooding closes market road",
+                    0,
+                    observed_at=start,
+                    location="Pórt-Harcourt",
+                ),
+                signal(
+                    "end",
+                    "Flooding disrupts bus routes",
+                    0,
+                    observed_at=start + timedelta(days=2, microseconds=-1),
+                    location="PortHarcourt",
+                ),
+                signal(
+                    "outside", "Flooding closes schools", 0, observed_at=start + timedelta(days=2)
+                ),
+                signal(
+                    "other-place", "Flooding at the market", 0, observed_at=start, location="Eleme"
+                ),
+                signal(
+                    "before", "Flooded street", 0, observed_at=start - timedelta(microseconds=1)
+                ),
+            ]
+        )
+        session.commit()
+    with TestClient(create_app(Settings(database_url=url))) as client:
+        result = client.post(
+            CHAT, json={"question": "Flooding in PHC from July 2, 2024 to 3 July 2024"}
+        ).json()
+        assert [ref["signal_id"] for ref in result["citations"]] == ["end", "start"]
+        assert "2024-07-02 through 2024-07-03 (UTC)" in result["answer"]
+        single = client.post(CHAT, json={"question": "Flooding near PH on 2024-07-02"}).json()
+        assert [ref["signal_id"] for ref in single["citations"]] == ["start"]
+        latest = client.post(CHAT, json={"question": "Latest flooding in Port Harcourt"}).json()
+        assert [ref["signal_id"] for ref in latest["citations"]] == [
+            "fresh-1",
+            "fresh-2",
+            "fresh-3",
+        ]
+        assert "Only the 3 newest candidates" in latest["answer"]
+        for question in ("Signals on 2024-02-30", "Signals between 2024-07-05 and 2024-07-02"):
+            invalid = client.post(CHAT, json={"question": question}).json()
+            assert not invalid["citations"] and "valid date" in invalid["answer"]
+    db.engine.dispose()
+
+
 def test_chat_sources_validation_and_empty_scope() -> None:
     def offline(_: httpx.Request) -> httpx.Response:
         pytest.fail("Chat must not call upstream providers")
@@ -345,6 +404,134 @@ def test_conversation_persists_and_isolates_tokens(tmp_path: Path) -> None:
         keys = list(session.scalars(select(Conversation.token_hash)))
         assert len(keys) == 2 and token not in keys and other_token not in keys
         assert session.scalar(select(func.count()).select_from(ConversationTurn)) == 3
+    db.engine.dispose()
+
+
+def test_chat_related_comparison_and_contextual_followups(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'comparison.db'}"
+    db = Database(url)
+    db.create()
+    title = "Flooding blocks East-West Road"
+    yesterday = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+        hours=12
+    )
+    with db.session() as session:
+        session.add_all(
+            [
+                signal(
+                    "anchor",
+                    title,
+                    0,
+                    observed_at=yesterday,
+                    source_url="https://publisher.example/story",
+                ),
+                signal(
+                    "duplicate-url",
+                    "Flooding closes East-West Road",
+                    0,
+                    observed_at=yesterday,
+                    source="channels-tv",
+                    source_url="https://www.publisher.example/story/?utm_source=feed#top",
+                ),
+                signal(
+                    "syndicated",
+                    title,
+                    0,
+                    observed_at=yesterday,
+                    source="channels-tv",
+                    source_url="https://syndicated.example/copy",
+                ),
+                signal(
+                    "nema",
+                    "Flooding assessment on East-West Road",
+                    1,
+                    observed_at=yesterday,
+                    source="nema",
+                    source_url="https://nema.example/notice",
+                ),
+                signal(
+                    "model",
+                    "Open-Meteo estimate",
+                    1,
+                    observed_at=yesterday,
+                    source="open-meteo",
+                    description="Estimated precipitation 12.5 mm for the reported interval.",
+                    provenance={"rainfall_mm": 12.5, "interval_seconds": 900},
+                ),
+                signal(
+                    "model-previous",
+                    "Open-Meteo estimate",
+                    2,
+                    observed_at=yesterday - timedelta(minutes=15),
+                    source="open-meteo",
+                    source_url="https://example.com/model",
+                ),
+                signal("elsewhere", title, 1, observed_at=yesterday, location="Eleme"),
+                signal("old", title, 1, observed_at=yesterday - timedelta(days=8)),
+                signal("demo-other", title, 1, observed_at=yesterday, demo=True),
+            ]
+        )
+        session.commit()
+    headers = bearer(secrets.token_hex(32))
+
+    def ids(reply: Any) -> list[str]:
+        return [ref["signal_id"] for ref in reply["citations"]]
+
+    with TestClient(create_app(Settings(database_url=url))) as client:
+        overview = client.post(
+            CHAT, json={"question": "Overview of the situation in Rivers State yesterday"}
+        ).json()
+        assert set(overview) == {"answer", "blocks", "citations", "suggestions"}
+        assert {"anchor", "nema", "model"} <= set(ids(overview))
+        assert not ({"old", "demo-other", "duplicate-url", "syndicated"} & set(ids(overview)))
+        assert [block["type"] for block in overview["blocks"][:2]] == ["markdown", "signals"]
+        assert any(block["type"] == "notice" for block in overview["blocks"])
+        assert "12.5 mm" in overview["answer"] and "not a station measurement" in overview["answer"]
+        assert "not necessarily a live alert" in overview["answer"]
+        natural = client.post(CHAT, json={"question": "What is happening in PH yesterday?"}).json()
+        assert natural["blocks"][0]["type"] == "markdown" and "model" in ids(natural)
+        assert {"model", "model-previous"} <= set(ids(natural))
+        assert "elsewhere" not in ids(natural)
+        regional = client.post(
+            CHAT, json={"question": "Compare recent reports from different sources in Rivers State"}
+        ).json()
+        assert {"anchor", "nema"} <= set(ids(regional))
+        assert "do not establish agreement" in regional["answer"]
+
+        asked = {"id": "overview", "question": "Flooding overview near PHC"}
+        previous = completed(read_stream(client, CONVERSATION, asked, headers=headers))
+        assert ids(previous["reply"]) == ["anchor", "nema"]
+        assert "Compare these sources" in previous["reply"]["suggestions"]
+        follow = {"id": "compare", "question": "Compare these sources"}
+        comparison = completed(read_stream(client, CONVERSATION, follow, headers=headers))
+        assert comparison["context"] == {} and ids(comparison["reply"]) == ["anchor", "nema"]
+        assert "do not establish agreement" in comparison["reply"]["answer"]
+        assert "share these search terms" in comparison["reply"]["answer"]
+        assert completed(read_stream(client, CONVERSATION, follow, headers=headers)) == comparison
+
+        compared_signal = client.post(
+            CHAT, json={"question": "Compare sources for this signal", "signal_id": "anchor"}
+        ).json()
+        assert ids(compared_signal) == ["anchor", "nema", "model", "model-previous"]
+        assert "do not validate that estimate" in compared_signal["answer"]
+        assert [item["id"] for item in compared_signal["blocks"][1]["items"]] == ids(
+            compared_signal
+        )
+        assert compared_signal["citations"][0]["url"] == "https://publisher.example/story"
+
+        other = bearer(secrets.token_hex(32))
+        completed(read_stream(client, CONVERSATION, asked, headers=other))
+        refined = completed(
+            read_stream(
+                client,
+                CONVERSATION,
+                {"id": "dated", "question": "What about yesterday?"},
+                headers=other,
+            )
+        )
+        assert refined["question"] == "What about yesterday?" and refined["context"] == {}
+        assert ids(refined["reply"]) == ["anchor", "nema"]
+        assert "yesterday (UTC)" in refined["reply"]["answer"]
     db.engine.dispose()
 
 

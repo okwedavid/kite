@@ -3,21 +3,39 @@
 .chat-log{min-height:0;max-height:min(55vh,36rem);overflow:auto;align-content:start;overscroll-behavior:contain;padding:3px;scrollbar-width:none}
 .chat-log::-webkit-scrollbar,.chat-prompts::-webkit-scrollbar{display:none}
 .chat-log:focus-visible{outline:2px solid var(--jade);outline-offset:2px}
-.chat-message{min-width:0;max-width:min(100%,75ch);width:fit-content;padding:12px;border:1px solid var(--line);border-radius:9px;background:#172622;overflow-wrap:anywhere}
-.chat-question{justify-self:end;background:#20382e}
+.chat-message{min-width:0;max-width:min(100%,75ch);overflow-wrap:anywhere}
+.chat-question{justify-self:end;width:fit-content;padding:8px 12px;border-radius:12px;background:#6de0b310}
 .chat-speaker{display:block;margin-bottom:4px;color:var(--jade);font-size:12px}
+.chat-answer-heading{display:flex;align-items:center;gap:7px;min-height:20px;margin-bottom:4px}
+.chat-answer-heading .chat-speaker{margin:0}
+.chat-sparkle{color:var(--jade)}
+@media(prefers-reduced-motion:no-preference){
+  .chat-sparkle path{animation:chat-sparkle-morph 1.5s ease-in-out infinite alternate}
+}
+@keyframes chat-sparkle-morph{
+  from{d:path("M12 1 Q13 11 23 12 Q13 13 12 23 Q11 13 1 12 Q11 11 12 1 Z");transform:rotate(-12deg) scale(.82);transform-origin:center}
+  to{d:path("M12 1 Q16 8 23 12 Q16 16 12 23 Q8 16 1 12 Q8 8 12 1 Z");transform:rotate(32deg) scale(1);transform-origin:center}
+}
 .chat-question p,.brief-summary{white-space:pre-wrap;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
 .chat-citations{gap:6px;margin-top:10px;padding:8px 0 0;border-top:1px solid var(--line);list-style:none;color:var(--muted);font-size:12px}
 .chat-citations li,.chat-citations li>div,.chat-prompts,.chat-error,.signal-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .chat-citations a svg{display:inline}
-.chat-form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
-.chat-form textarea{max-height:9rem}
+.chat-form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:4px;padding:4px;border-radius:14px;background:#6de0b30d}
+.chat-visually-hidden{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.chat-input{display:grid;grid-template-columns:minmax(0,1fr);font-size:1rem;line-height:1.5}
+.chat-input>textarea,.chat-input-sizing{grid-area:1/1;min-height:0;max-height:9rem;padding:8px 10px;border:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-input-sizing{visibility:hidden;overflow:hidden}
+.chat-input>textarea{height:100%;resize:none;overflow:auto;border-radius:10px;background:transparent}
+.chat-form .button{min-width:40px;padding:0;border:0;border-radius:10px;background:transparent;color:var(--jade)}
+.chat-form .button:hover:not(:disabled){background:#6de0b31a}
 .chat-prompts{max-height:6.5rem;overflow:auto;overscroll-behavior:contain;scrollbar-width:none;padding:3px}
 .chat-prompts .button{white-space:normal;text-align:start}
+.chat-workspace .chat-prompts .button{border:0;background:transparent;color:var(--muted)}
+.chat-workspace .chat-prompts .button:hover:not(:disabled){background:#6de0b310;color:inherit}
 .chat-context{font-size:13px;color:var(--muted)}
-.chat-page-panel>.panel,.floating-chat-panel{display:flex;flex-direction:column}
-.chat-page-panel>.panel{height:max(27rem,calc(100dvh - 15rem))}
-.chat-page-panel .chat,.floating-chat-panel .chat,.chat-page-panel .chat-log,.floating-chat-panel .chat-log{flex:1;max-height:none}
+.chat-workspace,.floating-chat-panel{display:flex;flex-direction:column}
+.chat-workspace{height:max(24rem,calc(100dvh - 15rem));max-width:52rem;margin:0 auto 16px}
+.chat-workspace .chat,.floating-chat-panel .chat,.chat-workspace .chat-log,.floating-chat-panel .chat-log{flex:1;max-height:none}
 .floating-chat{position:fixed;z-index:20;right:max(1rem,env(safe-area-inset-right));bottom:max(1rem,env(safe-area-inset-bottom));width:max-content;max-width:calc(100% - 2rem)}
 .floating-chat-panel.panel{width:min(27rem,calc(100vw - 2rem));height:min(38rem,calc(100dvh - 2rem));margin:0;box-shadow:0 12px 48px #0008}
 .floating-chat-actions{display:flex;gap:6px}

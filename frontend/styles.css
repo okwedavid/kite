@@ -10,4 +10,7 @@
 @media(max-width:780px){.app-shell{display:block}.sidebar{height:auto;position:static;padding:12px 14px 8px;border-right:0;border-bottom:1px solid var(--line)}.brand{margin:0 0 9px}.brand-mark{width:35px;height:35px}.brand strong{font-size:24px}.sidebar-footer,.nav-label,.nav-arrow{display:none}.sidebar nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}.sidebar nav a{padding:4px 6px;margin:0;font-size:12px;white-space:normal;line-height:1.2;gap:5px}.topbar{height:46px}.workspace main{padding-top:25px}.map-layout,.split,.tabular-grid{grid-template-columns:minmax(0,1fr);gap:0}.map-stage{height:360px}.feature-list{max-height:260px}}
 @media(max-width:460px){.intro{align-items:start;flex-direction:column;gap:10px}.map-stage{height:280px}.stats{grid-template-columns:1fr}.stats>div{padding:8px 11px}.stats strong{font-size:17px}.panel{padding:12px}.map-panel{padding:0}.map-feed{font-size:9px;padding:4px 6px}.connection{font-size:10px}.field-pair{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
-EOF
+:root,*{scrollbar-width:none;-ms-overflow-style:none}
+*::-webkit-scrollbar{display:none}
+.signal-more{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
+.signal-more p{color:#ffc0b5;font-size:13px}

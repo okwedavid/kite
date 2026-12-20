@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowRight, BookOpen, Crosshair, ListFilter, MessageCircle, Plus, Radar, Search, ShieldCheck, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { api, asRecord, dateLabel, label, queryString, regionalCenter, safeLink, useApi, type Listing, type RecordData, type Signal } from './api'
@@ -14,17 +14,48 @@ export function Stream({ signalId = '' }: { signalId?: string } = {}) {
   const [requested, setRequested] = useState(signalId)
   const [draft, setDraft] = useState(initialFilters)
   const [filters, setFilters] = useState(initialFilters)
-  const [offset, setOffset] = useState(0)
+  const pageSize = 5
   const [selection, setSelection] = useState<Signal>()
   const [validation, setValidation] = useState('')
-  const list = useApi<Listing<Signal>>(`/signals${queryString({ ...filters, since: localIso(filters.since), until: localIso(filters.until), limit, offset })}`)
+  const [additional, setAdditional] = useState<{ items: Signal[]; next: number; total: number }>()
+  const [loadState, setLoadState] = useState<{ pending?: boolean; error?: string }>({})
+  const activeLoad = useRef<AbortController>(null)
+  useEffect(() => () => activeLoad.current?.abort(), [])
+  const params = { ...filters, since: localIso(filters.since), until: localIso(filters.until), limit: pageSize }
+  const list = useApi<Listing<Signal>>(`/signals${queryString({ ...params, offset: 0 })}`)
+  const visible = [...new Map([...(list.data?.items ?? []), ...(additional?.items ?? [])].map(signal => [String(signal.id), signal])).values()]
+  const next = additional?.next ?? list.data?.items.length ?? 0
+  const total = additional?.total ?? list.data?.total ?? 0
+
+  function resetPages() {
+    activeLoad.current?.abort(); activeLoad.current = null
+    setAdditional(undefined); setLoadState({})
+  }
+
+  async function loadMore() {
+    if (activeLoad.current || next >= total) return
+    const controller = new AbortController()
+    activeLoad.current = controller
+    setLoadState({ pending: true })
+    try {
+      const page = await api<Listing<Signal>>(`/signals${queryString({ ...params, offset: next })}`, { signal: controller.signal })
+      if (!controller.signal.aborted) {
+        setAdditional(previous => ({ items: [...(previous?.items ?? []), ...page.items], next: page.items.length ? next + page.items.length : page.total, total: page.total }))
+        setLoadState({})
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setLoadState({ error: errorText(error) })
+    } finally {
+      if (activeLoad.current === controller) activeLoad.current = null
+    }
+  }
   const activeId = selection?.id ?? requested
   const detail = useApi<Signal>(activeId ? `/signals/${encodeURIComponent(activeId)}` : null)
   const activeSignal = detail.data ?? selection
   function apply(event: FormEvent) {
     event.preventDefault()
     if (draft.since && draft.until && draft.since > draft.until) return setValidation('Start time must be before end time.')
-    setValidation(''); setOffset(0); setSelection(undefined); setRequested(''); setFilters(draft)
+    setValidation(''); resetPages(); setSelection(undefined); setRequested(''); setFilters(draft)
   }
   return <><PageIntro index="02" kicker="SIGNAL MONITORING" title="Signal Stream">Review incoming observations, filter the feed, and open individual signals for investigation.</PageIntro>
     <Panel title="Filter signals" subtitle="Narrow the feed by keyword, place, category or observation time." action={<ListFilter size={19} />}><form className="filters" onSubmit={apply}>
@@ -33,10 +64,10 @@ export function Stream({ signalId = '' }: { signalId?: string } = {}) {
       <label>Location<input value={draft.location} onChange={e => setDraft({ ...draft, location: e.target.value })} placeholder="City, district or region" /></label>
       <label>Since<input type="datetime-local" value={draft.since} onChange={e => setDraft({ ...draft, since: e.target.value })} /></label>
       <label>Until<input type="datetime-local" value={draft.until} onChange={e => setDraft({ ...draft, until: e.target.value })} /></label>
-      <div className="form-actions"><button className="button primary"><Search size={16} /> Apply filters</button><button className="button" type="button" onClick={() => { setDraft(initialFilters); setFilters(initialFilters); setOffset(0); setValidation(''); setSelection(undefined); setRequested('') }}>Reset</button></div>
+      <div className="form-actions"><button className="button primary"><Search size={16} /> Apply filters</button><button className="button" type="button" onClick={() => { setDraft(initialFilters); setFilters(initialFilters); resetPages(); setValidation(''); setSelection(undefined); setRequested('') }}>Reset</button></div>
     </form>{validation && <p className="inline-error" role="alert">{validation}</p>}</Panel>
-    <div className="split"><Panel title="Incoming signals" subtitle={list.data ? `${list.data.total} matching signals` : 'Observation feed'}>
-      <State {...list} retry={list.reload} empty={list.data?.items.length === 0 ? 'No signals match these filters.' : undefined}><div className="rows">{list.data?.items.map(signal => <button className="data-row" key={signal.id} aria-pressed={String(activeId) === String(signal.id)} onClick={() => setSelection(signal)}><div><strong>{signal.title}</strong><small>{signal.location} · {dateLabel(signal.observed_at)}</small></div><Category value={signal.category} /><ArrowRight size={16} /></button>)}</div>{list.data && <Pager offset={offset} limit={limit} total={list.data.total} change={setOffset} />}</State>
+    <div className="split"><Panel title="Incoming signals" subtitle={list.data ? `${visible.length} shown · ${total} matching signals` : 'Observation feed'}>
+      <State {...list} retry={list.reload} empty={list.data?.items.length === 0 ? 'No signals match these filters.' : undefined}><div className="rows">{visible.map(signal => <button className="data-row" key={signal.id} aria-pressed={String(activeId) === String(signal.id)} onClick={() => setSelection(signal)}><div><strong>{signal.title}</strong><small>{signal.location} · {dateLabel(signal.observed_at)}</small></div><Category value={signal.category} /><ArrowRight size={16} /></button>)}</div>{list.data && <div className="signal-more">{loadState.error && <p role="alert">{loadState.error}</p>}{next < total ? <button className="button small" type="button" disabled={loadState.pending} onClick={() => void loadMore()}>{loadState.pending ? 'Loading…' : loadState.error ? 'Retry loading signals' : 'View more'}</button> : <small>All matching signals shown.</small>}</div>}</State>
     </Panel><Panel title="Signal details" action={<Crosshair size={18} />}>{activeSignal && <SignalDetails signal={activeSignal} />}<State loading={detail.loading} error={detail.error} retry={detail.reload} empty={!activeId ? 'Select a signal to see its provenance.' : undefined}>{activeSignal && <div className="signal-actions"><a className="button primary" href={`#briefs?signal=${encodeURIComponent(activeId)}`}>Investigate signal <ArrowRight size={16} /></a><a className="button" href={`#chat?signal=${encodeURIComponent(activeId)}`}><MessageCircle size={16} aria-hidden="true" /> Ask about this signal</a></div>}</State></Panel></div></>
 }
 

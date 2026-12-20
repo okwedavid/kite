@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from 'react'
+import { CircleAlert, CircleCheck, CircleHelp, CircleX } from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { createLowlight } from 'lowlight'
@@ -104,7 +105,7 @@ function Markdown({ content, streaming }: { content: string; streaming: boolean 
 }
 
 const observedFormat = new Intl.DateTimeFormat(undefined, {
-  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'long',
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
 })
 
 function ObservedTime({ value }: { value: string }) {
@@ -124,6 +125,7 @@ function SourceLink({ href, label, children }: { href: string; label: string; ch
 
 function matchCitations(blocks: Block[] | undefined, citations: Citation[]) {
   const signals = blocks?.flatMap(block => block.type === 'signals' ? block.items : []) ?? []
+  const headlineUrls = new Set(signals.map(signal => safeLink(signal.source_url)))
   const matchedLabels = new Map<SignalItem, Set<string>>()
   const remaining: Citation[] = []
   for (const citation of citations) {
@@ -139,23 +141,40 @@ function matchCitations(blocks: Block[] | undefined, citations: Citation[]) {
       matchedLabels.set(match, labels)
     }
   }
-  return { matchedLabels, remaining }
+  return { headlineUrls, matchedLabels, remaining }
 }
 
-function SignalCard({ signal, citationLabels }: { signal: SignalItem; citationLabels?: Set<string> }) {
-  const { id, title, location, observed_at, source, source_url, status, category } = signal
+function Verification({ status }: { status?: string | null }) {
+  const [Icon, label] = (() => {
+    switch (status?.trim().toUpperCase()) {
+      case 'VERIFIED': return [CircleCheck, 'Verified'] as const
+      case 'UNVERIFIED': return [CircleAlert, 'Unverified'] as const
+      case 'REJECTED': return [CircleX, 'Rejected'] as const
+      default: return [CircleHelp, 'Unknown verification status'] as const
+    }
+  })()
+  return <span className="message-verification" role="img" aria-label={label} title={label}>
+    <Icon size={13} aria-hidden="true" />
+  </span>
+}
+
+function SignalRow({ signal, citationLabels }: { signal: SignalItem; citationLabels?: Set<string> }) {
+  const { id, title, location, observed_at, source, source_url, status } = signal
   const href = safeLink(source_url)
-  const showFacts = text(location) || text(observed_at) || text(source) || href || text(status) || text(category) || !!citationLabels?.size
+  const internalHref = signalHref(id)
   return <li className="message-signal">
-    <h4><a href={signalHref(id)}>{title}</a></h4>
-    {showFacts && <dl className="message-signal-facts">
-      {text(location) && <div><dt>Location</dt><dd>{location}</dd></div>}
-      {text(observed_at) && <div><dt>Observed</dt><dd><ObservedTime value={observed_at} /></dd></div>}
-      {text(status) && <div><dt>Status</dt><dd><span className="message-verification" data-verified={status.toUpperCase() === 'VERIFIED'}>{status}</span></dd></div>}
-      {text(category) && <div><dt>Category</dt><dd>{category}</dd></div>}
-      {(text(source) || href) && <div><dt>Source</dt><dd>{href ? <SourceLink href={href} label={text(source) ? publishers[source] ?? source : title}>{text(source) ? publishers[source] ?? source : 'Open source'}</SourceLink> : source && (publishers[source] ?? source)}</dd></div>}
-      {!!citationLabels?.size && <div><dt>Cited as</dt><dd>{[...citationLabels].join('; ')}</dd></div>}
-    </dl>}
+    <h4>{href
+      ? <a href={href} target="_blank" rel="noreferrer" aria-description="Opens the original source in a new tab">{title}</a>
+      : <a href={internalHref}>{title}</a>}
+    </h4>
+    <div className="message-signal-facts">
+      <Verification status={status} />
+      {text(source) && <span>{Object.hasOwn(publishers, source) ? publishers[source] : source}</span>}
+      {text(location) && <span>{location}</span>}
+      {text(observed_at) && <span><ObservedTime value={observed_at} /></span>}
+      <a href={internalHref} aria-label={`Read signal: ${title}`}>Read signal</a>
+    </div>
+    {!!citationLabels?.size && <p className="message-signal-disclosure">{[...citationLabels].join('; ')}</p>}
   </li>
 }
 
@@ -165,13 +184,19 @@ function TableScroll({ label, children }: { label: string; children: ReactNode }
 
 export function MessageRenderer({ reply, streaming = false }: { reply: MessageReply; streaming?: boolean }) {
   const blocks = !streaming && Array.isArray(reply.blocks) && reply.blocks.length > 0 && reply.blocks.every(isBlock) ? reply.blocks : undefined
-  const { matchedLabels, remaining } = matchCitations(blocks, reply.citations)
+  const { headlineUrls, matchedLabels, remaining } = matchCitations(blocks, reply.citations)
   return <div className="message-renderer">
     {blocks ? blocks.map((block, index) => {
       switch (block.type) {
         case 'markdown': return <Markdown key={index} content={block.text} streaming={streaming} />
         case 'notice': return <div className="message-notice" key={index}><p>{block.text}</p></div>
-        case 'signals': return <div key={index}><h3>{block.title}</h3><p className="message-count">{block.items.length} {block.items.length === 1 ? 'signal shown' : 'signals shown'}</p><ul className="message-signals" role="list">{block.items.map((signal, position) => <SignalCard key={position} signal={signal} citationLabels={matchedLabels.get(signal)} />)}</ul></div>
+        case 'signals': {
+          const List = block.items.length > 1 ? 'ol' : 'ul'
+          return <div key={index}>
+            <h3>{block.title}</h3>
+            <List className="message-signals" role="list">{block.items.map((signal, position) => <SignalRow key={position} signal={signal} citationLabels={matchedLabels.get(signal)} />)}</List>
+          </div>
+        }
         case 'metrics': return <div key={index}>
           {text(block.title) && <h3>{block.title}</h3>}
           <dl className="message-metrics">{block.items.map(({ label, value }, position) => <div key={position}><dt>{label}</dt><dd>{cell(value)}</dd></div>)}</dl>
@@ -189,7 +214,7 @@ export function MessageRenderer({ reply, streaming = false }: { reply: MessageRe
         const href = safeLink(citation.url)
         return <li key={index}><span>{citation.label}</span><div className="message-citation-links">
           {isId(citation.signal_id) && <a href={signalHref(citation.signal_id)} aria-label={`View signal: ${citation.label}`}>View signal</a>}
-          {href && <SourceLink href={href} label={citation.label}>Open source</SourceLink>}
+          {href && !headlineUrls.has(href) && <SourceLink href={href} label={citation.label}>Open source</SourceLink>}
         </div></li>
       })}</ul>
     </div>}

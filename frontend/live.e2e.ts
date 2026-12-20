@@ -150,7 +150,7 @@ test('six screens use the real synthetic FastAPI through the Vite proxy', async 
   await expect(chatLog.getByText(fixture.id, { exact: true })).toHaveCount(1)
   await expect(chatLog.getByText(/Selected signal:/).last()).toBeVisible()
   await capture(page, info, '03-chat')
-  await chatLog.getByRole('link', { name: /View signal/ }).last().click()
+  await chatLog.getByRole('link', { name: /(?:View|Read) signal/ }).last().click()
   await expect(page.locator('.signal-detail').getByRole('heading', { name: fixture.title, exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Chat', exact: true }).click()
   const anomalyRequest = page.waitForResponse(response => endpoint(response.url(), '/anomalies'))

@@ -56,20 +56,26 @@ describe('MessageRenderer', () => {
     ] })} />)
     expect(screen.queryByText('Fallback')).not.toBeInTheDocument()
     expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Evidence', 'Reported signals', 'Road closure', 'Counts'])
-    const href = screen.getByRole('link', { name: signal.title }).getAttribute('href') ?? ''
+    const headline = screen.getByRole('link', { name: signal.title })
+    expect(headline).toHaveAttribute('href', signal.source_url)
+    expect(headline).toHaveAttribute('rel', 'noreferrer')
+    const href = screen.getByRole('link', { name: `Read signal: ${signal.title}` }).getAttribute('href') ?? ''
     expect(href).toMatch(/^#signals\?/)
     expect(new URLSearchParams(href.split('?')[1]).get('signal')).toBe(signal.id)
+    expect(screen.getByRole('list').tagName).toBe('UL')
+    expect(screen.queryByText(signal.id)).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Unverified' })).toBeVisible()
     const expectedTime = new Intl.DateTimeFormat(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'long',
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
     }).format(new Date(signal.observed_at))
     expect(screen.getByText(expectedTime)).toHaveAttribute('datetime', signal.observed_at)
-    for (const value of ['Northbank', 'UNVERIFIED', 'mobility', '0', 'false', 'Coverage is limited.']) expect(screen.getByText(value)).toBeVisible()
+    for (const value of ['Road office', 'Northbank', '0', 'false', 'Coverage is limited.']) expect(screen.getByText(value)).toBeVisible()
     const table = screen.getByRole('table', { name: 'Raw readings' })
     expect(within(table).getByRole('columnheader', { name: 'Reading' })).toBeVisible()
     expect(within(table).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['East', '—', 'West', '<3'])
   })
 
-  it('deduplicates represented citations without hiding distinct labels, links, or IDs', () => {
+  it('deduplicates represented citations without hiding distinct labels or destinations', () => {
     const citations = [
       { label: 'Synthetic — Road closure', signal_id: signal.id, url: signal.source_url },
       { label: 'Road office', url: signal.source_url },
@@ -81,8 +87,10 @@ describe('MessageRenderer', () => {
     const list = screen.getByRole('list', { name: 'Citations' })
     expect(within(list).getAllByRole('listitem')).toHaveLength(3)
     expect(screen.getByText('Synthetic — Road closure')).toBeVisible()
-    expect(screen.getByRole('link', { name: /Open source: Road office/ })).toHaveAttribute('href', signal.source_url)
+    expect(screen.getByRole('link', { name: signal.title })).toHaveAttribute('href', signal.source_url)
+    expect(screen.queryByRole('link', { name: /Open source: Road office/ })).not.toBeInTheDocument()
     expect(within(list).getByRole('link', { name: /Open source: Separate report/ })).toHaveAttribute('href', citations[2].url)
+    expect(within(list).queryByRole('link', { name: /Open source: Another signal/ })).not.toBeInTheDocument()
     expect(within(list).getByRole('link', { name: 'View signal: Another signal' })).toHaveAttribute('href', '#signals?signal=0')
     expect(within(list).getByText('Standalone evidence')).toBeVisible()
   })
@@ -99,11 +107,33 @@ describe('MessageRenderer', () => {
     expect(screen.getByRole('link', { name: 'View signal: Road closure' })).toBeVisible()
   })
 
-  it('retains unparseable observation text and omits unsafe card URLs', () => {
+  it('orders multiple rows and distinguishes verified, rejected, and unknown statuses', () => {
+    const items = [
+      { ...signal, status: 'VERIFIED' },
+      { id: 0, title: 'Missing source', status: 'REJECTED' },
+      { id: 1, title: 'Unknown status', status: 'CONFIRMED', source: 'channels-tv' },
+      { id: 2, title: 'Missing status' },
+    ]
+    render(<MessageRenderer reply={reply({ blocks: [{ ...signals, items }] })} />)
+    const list = screen.getByRole('list')
+    expect(list.tagName).toBe('OL')
+    const [verified, rejected, unknown, missing] = within(list).getAllByRole('listitem')
+    expect(within(verified).getByRole('img', { name: 'Verified' })).toBeVisible()
+    expect(within(rejected).getByRole('img', { name: 'Rejected' })).toBeVisible()
+    expect(within(rejected).getByRole('link', { name: 'Missing source' })).toHaveAttribute('href', '#signals?signal=0')
+    expect(within(rejected).getByRole('link', { name: 'Read signal: Missing source' })).toHaveAttribute('href', '#signals?signal=0')
+    expect(within(unknown).getByRole('img', { name: 'Unknown verification status' })).toBeVisible()
+    expect(within(unknown).getByText('Channels Television')).toBeVisible()
+    expect(within(missing).getByRole('img', { name: 'Unknown verification status' })).toBeVisible()
+  })
+
+  it('retains unparseable observation text and falls back to a signal link for unsafe source URLs', () => {
     const untrusted = { ...signal, observed_at: '2026-02-30T09:05:00Z', source_url: 'javascript:example' }
     render(<MessageRenderer reply={reply({ blocks: [{ ...signals, items: [untrusted] }] })} />)
     expect(screen.getByText(untrusted.observed_at).tagName).not.toBe('TIME')
     expect(screen.getByText(signal.source).closest('a')).toBeNull()
+    expect(screen.getByRole('link', { name: signal.title })).toHaveAttribute('href', '#signals?signal=A+%2F+1')
+    expect(screen.queryByRole('link', { name: /Open source/ })).not.toBeInTheDocument()
   })
 
   it('shows partial Markdown while streaming and switches to validated blocks on completion', () => {

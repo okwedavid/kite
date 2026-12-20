@@ -68,12 +68,15 @@ test('ask cited questions, investigate a map observation, and submit a report on
   const assistant = page.getByRole('region', { name: 'KITE assistant' })
   const composer = assistant.getByLabel('Your question')
   await expect(composer).toBeFocused()
+  const singleLineHeight = await composer.evaluate(node => node.clientHeight)
   await composer.fill('What happened at the crossing?')
   await composer.press('Shift+Enter')
   await expect(composer).toHaveValue('What happened at the crossing?\n')
+  await expect.poll(() => composer.evaluate(node => node.clientHeight)).toBeGreaterThan(singleLineHeight)
   await expect(assistant.getByRole('button', { name: 'Ask', exact: true })).toBeEnabled()
   await composer.press('Enter')
   await expect(assistant.getByRole('alert')).toHaveText('The answer was interrupted.')
+  await expect.poll(() => composer.evaluate(node => node.clientHeight)).toBe(singleLineHeight)
   await composer.press('Escape')
   await expect(launcher).toBeFocused()
   await launcher.click()
@@ -84,13 +87,18 @@ test('ask cited questions, investigate a map observation, and submit a report on
   await expect(page.getByRole('heading', { name: 'Chat.' })).toBeVisible()
   await expect(launcher).toBeHidden()
   await expect(assistant).toBeHidden()
-  const conversation = page.getByRole('log', { name: 'Conversation' })
+  const workspace = page.getByRole('region', { name: 'Chat workspace' })
+  await expect(workspace.getByRole('heading', { name: 'Ask KITE' })).toHaveCount(0)
+  const conversation = workspace.getByRole('log', { name: 'Conversation' })
   await expect(conversation.getByText('A closure was reported.')).toBeVisible()
   const rendered = conversation.locator('.message-renderer').first()
-  await page.emulateMedia({ colorScheme: 'light' })
-  await expect(rendered).toHaveCSS('background-color', 'rgb(247, 250, 248)')
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(rendered).toHaveCSS('background-color', 'rgb(23, 38, 34)')
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await expect(workspace).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(rendered).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(rendered).toHaveCSS('color-scheme', 'dark')
+  }
+  await expect(workspace.getByLabel('Your question')).toHaveCSS('border-top-width', '0px')
   await expect(conversation).toHaveCSS('scrollbar-width', 'none')
   await expect(conversation.getByRole('link', { name: /Open source/ })).toHaveAttribute('href', source)
   await page.getByRole('button', { name: 'Where did it happen?' }).click()
@@ -139,6 +147,8 @@ test('ask cited questions, investigate a map observation, and submit a report on
 test('keeps the assistant scroll position while reading older replies on desktop', async ({ page }) => {
   const reply = { answer: 'The earlier answer.', citations: [], suggestions: [] }
   const messages = Array.from({ length: 20 }, (_, index) => ({ id: `turn-${index}`, question: `Earlier question ${index}`, created_at: signal.observed_at, reply }))
+  let releaseAnswer!: () => void
+  const pendingAnswer = new Promise<void>(resolve => { releaseAnswer = resolve })
   await page.route('**/api/v1/**', async route => {
     const request = route.request()
     if (new URL(request.url()).pathname.endsWith('/conversation')) {
@@ -146,6 +156,7 @@ test('keeps the assistant scroll position while reading older replies on desktop
       const turn = request.postDataJSON()
       const answer = 'A new response arrived.'
       const message = { ...turn, created_at: signal.observed_at, reply: { ...reply, answer } }
+      await pendingAnswer
       return route.fulfill({ contentType: 'application/x-ndjson', body: JSON.stringify({ type: 'complete', message }) })
     }
     return route.fulfill({ json: pageOf([]) })
@@ -165,6 +176,16 @@ test('keeps the assistant scroll position while reading older replies on desktop
   const composer = assistant.getByLabel('Your question')
   await composer.fill('A new question')
   await composer.press('Enter')
+  try {
+    const sparkle = log.locator('.chat-sparkle path')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect(sparkle).toHaveCSS('animation-name', 'none')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect(sparkle).toHaveCSS('animation-name', 'chat-sparkle-morph')
+  } finally {
+    releaseAnswer()
+  }
   await expect(log.getByText('A new response arrived.')).toBeAttached()
+  await expect(log.locator('.chat-sparkle')).toHaveCount(0)
   expect(await log.evaluate(node => node.scrollTop)).toBe(40)
 })

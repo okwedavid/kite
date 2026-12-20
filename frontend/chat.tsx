@@ -16,6 +16,12 @@ const vagueFollowup = /^(?:and |but )?(?:why|how so|what else|(?:(?:tell|show|gi
 
 type ScrollPosition = { current: { follow: boolean; top: number } }
 
+function ChatSparkle() {
+  return <svg className="chat-sparkle" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor">
+    <path d="M12 1 Q13 11 23 12 Q13 13 12 23 Q11 13 1 12 Q11 11 12 1 Z" />
+  </svg>
+}
+
 function ChatBody({ conversation, signal_id, brief_id, simulation_id, position }: ChatContext & { conversation: Conversation; position?: ScrollPosition }) {
   const { turns, stream, draft, setDraft, send, history, reload } = conversation
   const input = useRef<HTMLTextAreaElement>(null)
@@ -72,7 +78,10 @@ function ChatBody({ conversation, signal_id, brief_id, simulation_id, position }
           const reply = turn.reply ?? partial
           return <Fragment key={turn.id}>
             <div className="chat-message chat-question"><strong className="chat-speaker">You</strong><p>{turn.question}</p></div>
-            {reply && <div className="chat-message chat-answer" aria-live={isStreaming ? 'off' : undefined}><strong className="chat-speaker">KITE</strong><MessageRenderer reply={reply} streaming={isStreaming} /></div>}
+            {(reply || isStreaming) && <div className="chat-message chat-answer" aria-live={isStreaming ? 'off' : undefined}>
+              <div className="chat-answer-heading"><strong className="chat-speaker">KITE</strong>{isStreaming && <ChatSparkle />}{!reply && <span className="chat-context" aria-hidden="true">Finding an answer…</span>}</div>
+              {reply && <MessageRenderer reply={reply} streaming={isStreaming} />}
+            </div>}
             {!turn.reply && !isStreaming && <div className="chat-error">
               <p className="inline-error" role={turn.error ? 'alert' : undefined}>{turn.error ?? 'This question has no answer yet.'}</p>
               <button className="button small" type="button" disabled={blocked} onClick={() => { if (send(turn.question, {}, turn)) input.current?.focus({ preventScroll: true }) }}>Retry question</button>
@@ -81,17 +90,21 @@ function ChatBody({ conversation, signal_id, brief_id, simulation_id, position }
         })}
       </div>
     </div>
-    {stream && <p role="status" className="chat-context">Finding an answer…</p>}
+    <p role="status" className="chat-visually-hidden">{stream ? 'Finding an answer…' : ''}</p>
     {history.error && <div className="chat-error"><p className="inline-error" role="alert">{history.error}</p><button className="button small" type="button" disabled={blocked} onClick={reload}>Reload history</button></div>}
-    <form className="chat-form" onSubmit={submit}>
-      <label htmlFor={inputId}>Your question<textarea ref={input} id={inputId} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => {
-        if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
-        event.preventDefault()
-        if (!blocked && draft.trim()) event.currentTarget.form?.requestSubmit()
-      }} rows={2} maxLength={1000} placeholder="What would you like to know?" required /></label>
-      <button className="button primary" disabled={blocked || !draft.trim()}><Send size={16} aria-hidden="true" /> Ask</button>
-    </form>
     <div className="chat-prompts" role="group" aria-label="Suggested questions">{[...new Set(suggestions)].map(prompt => <button className="button small" type="button" key={prompt} disabled={blocked} onClick={() => ask(prompt)}>{prompt}</button>)}</div>
+    <form className="chat-form" onSubmit={submit}>
+      <label className="chat-visually-hidden" htmlFor={inputId}>Your question</label>
+      <div className="chat-input">
+        <div aria-hidden="true" className="chat-input-sizing">{draft}{'\u00a0'}</div>
+        <textarea ref={input} id={inputId} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => {
+          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+          event.preventDefault()
+          if (!blocked && draft.trim()) event.currentTarget.form?.requestSubmit()
+        }} rows={1} maxLength={1000} placeholder="What would you like to know?" required />
+      </div>
+      <button className="button" type="submit" disabled={blocked || !draft.trim()} aria-label="Ask"><Send size={16} aria-hidden="true" /></button>
+    </form>
   </div>
 }
 
@@ -105,9 +118,9 @@ function ScopedChat({ brief_id, simulation_id }: ChatContext) {
 
 function WorkspaceChat({ signal_id }: ChatContext) {
   const conversation = useConversation()
-  return <div className="chat-page-panel"><Panel title="Ask KITE" subtitle={signal_id != null ? 'New questions use the selected signal.' : 'Ask in plain language and check the sources behind each answer.'} action={<MessageCircle size={19} aria-hidden="true" />}>
+  return <section className="chat-workspace" aria-label="Chat workspace">
     <ChatBody signal_id={signal_id} conversation={conversation} />
-  </Panel></div>
+  </section>
 }
 
 export function Chat(context: ChatContext) {
