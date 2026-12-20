@@ -118,7 +118,33 @@ function ScopedChat({ brief_id, simulation_id }: ChatContext) {
 
 function WorkspaceChat({ signal_id }: ChatContext) {
   const conversation = useConversation()
-  return <section className="chat-workspace" aria-label="Chat workspace">
+  const workspace = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const section = workspace.current
+    if (!section) return
+    const viewport = window.visualViewport
+    function fit() {
+      if (!section) return
+      const top = section.getBoundingClientRect().top + window.scrollY
+      const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight
+      section.style.setProperty('--chat-available-height', `${Math.max(164, Math.floor(bottom - top - 32))}px`)
+    }
+    fit()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null
+    for (const element of [section.previousElementSibling, document.querySelector('.sidebar'), document.querySelector('.topbar')]) {
+      if (element) observer?.observe(element)
+    }
+    window.addEventListener('resize', fit)
+    viewport?.addEventListener('resize', fit)
+    viewport?.addEventListener('scroll', fit)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', fit)
+      viewport?.removeEventListener('resize', fit)
+      viewport?.removeEventListener('scroll', fit)
+    }
+  }, [])
+  return <section ref={workspace} className="chat-workspace" aria-label="Chat workspace">
     <ChatBody signal_id={signal_id} conversation={conversation} />
   </section>
 }

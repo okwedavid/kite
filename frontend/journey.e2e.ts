@@ -98,7 +98,15 @@ test('ask cited questions, investigate a map observation, and submit a report on
     await expect(rendered).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
     await expect(rendered).toHaveCSS('color-scheme', 'dark')
   }
-  await expect(workspace.getByLabel('Your question')).toHaveCSS('border-top-width', '0px')
+  const workspaceInput = workspace.getByLabel('Your question')
+  const viewport = page.viewportSize()!
+  await page.setViewportSize({ width: viewport.width, height: 560 })
+  await expect(workspaceInput).toBeInViewport({ ratio: 1 })
+  await workspaceInput.fill('Draft first line\nDraft second line\nDraft third line')
+  await expect(workspaceInput).toBeInViewport({ ratio: 1 })
+  await expect(workspaceInput).toHaveCSS('border-top-width', '0px')
+  await workspaceInput.fill('')
+  await page.setViewportSize(viewport)
   await expect(conversation).toHaveCSS('scrollbar-width', 'none')
   await expect(conversation.getByRole('link', { name: /Open source/ })).toHaveAttribute('href', source)
   await page.getByRole('button', { name: 'Where did it happen?' }).click()

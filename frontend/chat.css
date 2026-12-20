@@ -34,7 +34,10 @@
 .chat-workspace .chat-prompts .button:hover:not(:disabled){background:#6de0b310;color:inherit}
 .chat-context{font-size:13px;color:var(--muted)}
 .chat-workspace,.floating-chat-panel{display:flex;flex-direction:column}
-.chat-workspace{height:max(24rem,calc(100dvh - 15rem));max-width:52rem;margin:0 auto 16px}
+.chat-workspace{height:var(--chat-available-height,calc(100dvh - 20rem));min-height:164px;max-width:52rem;margin:0 auto 16px}
+.chat-workspace .chat-form{flex-shrink:0}
+.chat-workspace .chat-prompts{flex-shrink:1;max-height:4.5rem}
+.chat-workspace .chat-input>textarea,.chat-workspace .chat-input-sizing{max-height:min(9rem,max(3rem,calc(var(--chat-available-height, 28rem)*.38)))}
 .chat-workspace .chat,.floating-chat-panel .chat,.chat-workspace .chat-log,.floating-chat-panel .chat-log{flex:1;max-height:none}
 .floating-chat{position:fixed;z-index:20;right:max(1rem,env(safe-area-inset-right));bottom:max(1rem,env(safe-area-inset-bottom));width:max-content;max-width:calc(100% - 2rem)}
 .floating-chat-panel.panel{width:min(27rem,calc(100vw - 2rem));height:min(38rem,calc(100dvh - 2rem));margin:0;box-shadow:0 12px 48px #0008}

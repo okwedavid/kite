@@ -123,6 +123,102 @@ def test_chat_search_ranking_boundaries_visibility_and_latest(tmp_path: Path) ->
     db.engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What are the latest signals in Port Harcourt?",
+        "What are the latest signals?",
+        "What are the latest signals from all sources?",
+    ],
+)
+def test_latest_synthesizes_stored_evidence_after_cards(tmp_path: Path, question: str) -> None:
+    url = f"sqlite:///{tmp_path / 'latest.db'}"
+    db = Database(url)
+    db.create()
+    seen = datetime.now(UTC) - timedelta(minutes=1)
+    with db.session() as session:
+        session.add_all(
+            [
+                signal(
+                    "flood-indexed",
+                    "Flooding reported near a market",
+                    1,
+                    observed_at=seen,
+                    source_url="https://publisher.example/flood",
+                    description="News headline matched the area query; event location and time are not verified.",
+                ),
+                signal(
+                    "another-headline",
+                    "Council holds a budget hearing",
+                    2,
+                    source_url="https://publisher.example/council",
+                ),
+                signal(
+                    "publisher",
+                    "Drainage work discussed",
+                    3,
+                    source="channels-tv",
+                    source_url="https://channels.example/drainage",
+                    description="Publisher report matched the monitoring area; the reported event is unverified.",
+                ),
+                signal(
+                    "agency",
+                    "NEMA issues bulletin",
+                    4,
+                    source="nema",
+                    source_url="https://nema.example/bulletin",
+                    description="The bulletin describes a proposed flood assessment near the market.",
+                ),
+                signal(
+                    "weather",
+                    "Open-Meteo weather estimate",
+                    5,
+                    source="open-meteo",
+                    provenance={"rainfall_mm": 8.5, "interval_seconds": 900},
+                ),
+                signal("old", "Bridge opens", 8 * 24 * 60),
+            ]
+        )
+        session.commit()
+
+    def offline(_: httpx.Request) -> httpx.Response:
+        pytest.fail("The latest summary must use stored records only")
+
+    with TestClient(
+        create_app(Settings(database_url=url), transport=httpx.MockTransport(offline))
+    ) as client:
+        response = client.post(CHAT, json={"question": question})
+        assert response.status_code == 200
+        result = response.json()
+        cards, summary, *notices = result["blocks"]
+        assert cards["type"] == "signals" and summary["type"] == "markdown"
+        assert all(block["type"] == "notice" for block in notices)
+        ids = ["flood-indexed", "publisher", "agency", "weather"]
+        assert [item["id"] for item in cards["items"]] == ids
+        assert [ref["signal_id"] for ref in result["citations"]] == ids
+        answer = result["answer"]
+        text = summary["text"]
+        assert answer.index(cards["items"][-1]["title"]) < answer.index(text)
+        assert all(answer.index(text) < answer.index(block["text"]) for block in notices)
+        assert (
+            "flooding and drainage (publisher.example via GDELT, Channels Television, NEMA Nigeria)"
+            in text
+        )
+        assert "a proposed flood assessment near the market" in text
+        assert "8.5 mm for the 900-second model interval" in text
+        assert "unverified" in text and "not full articles" in text
+        assert "do not independently confirm a shared incident" in text
+        assert "the last 7 days" in answer
+        assert f"headline seen {seen:%Y-%m-%d %H:%M} UTC" in answer and "published " in answer
+        assert "Publisher report matched the monitoring area" not in answer
+        assert (
+            "Stored timestamp window: the last 7 days. Timestamps need not be incident times."
+            not in answer
+        )
+        assert not any("Stored timestamp window:" in block["text"] for block in notices)
+    db.engine.dispose()
+
+
 def test_chat_date_filter_precedes_candidate_limit_and_matches_place_aliases(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

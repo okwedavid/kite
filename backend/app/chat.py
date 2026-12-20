@@ -322,7 +322,7 @@ def signals_block(title: str, rows: Sequence[Signal]) -> ChatSignalsBlock:
     return ChatSignalsBlock(type="signals", title=title, items=items)
 
 
-def signal_summary(row: Signal, *, detail: bool = False) -> str:
+def signal_summary(row: Signal, *, detail: bool = False, source_time: bool = False) -> str:
     location = excerpt(row.location, 90) or "location not provided"
     source = excerpt(row.source, 50) or "an unspecified source"
     status = {"VERIFIED": "verified in KITE", "UNVERIFIED": "unverified"}.get(
@@ -331,8 +331,15 @@ def signal_summary(row: Signal, *, detail: bool = False) -> str:
     lane = "Synthetic demo, not a real event: " if row.demo else ""
     model = " (weather model context, not an incident report)" if row.source == "open-meteo" else ""
     observed = utc(row.observed_at).strftime("%Y-%m-%d %H:%M UTC")
+    time_label = "observed time"
+    if source_time:
+        time_label = {
+            "gdelt": "headline seen",
+            "open-meteo": "model time",
+            **dict.fromkeys(LOCAL_NEWS_SOURCES, "published"),
+        }.get(row.source, "stored time")
     summary = (
-        f"{lane}“{signal_title(row)}” — {location}; observed time {observed}; "
+        f"{lane}“{signal_title(row)}” — {location}; {time_label} {observed}; "
         f"source: {source}{model}; {status}."
     )
     description = excerpt(row.description, 280) if detail else ""
@@ -605,6 +612,91 @@ def evidence_notices(rows: Sequence[Signal]) -> list[str]:
     return notices
 
 
+NEWS_METADATA = {
+    "news headline matched the area query; event location and time are not verified.",
+    "official agency publication matched the monitoring area; this is not a live alert.",
+    "publisher report matched the monitoring area; the reported event is unverified.",
+}
+LATEST_THEMES = {
+    "flooding and drainage": tokens("flood drainage rain erosion waterlogging"),
+    "transport and road access": tokens("road traffic bridge bus transit rail highway"),
+    "public safety": tokens("police fire explosion arrest kidnapping rescue security"),
+    "health": tokens("hospital clinic cholera vaccination malaria health"),
+    "public services": tokens("electricity outage power water sanitation school"),
+    "government and elections": tokens("governor election assembly cabinet council court budget"),
+    "trade and logistics": tokens("cargo shipping customs logistics terminal refinery"),
+}
+
+
+def stored_excerpt(row: Signal) -> str:
+    description = excerpt(row.description, 160)
+    if description.casefold() in NEWS_METADATA or words(description) == words(
+        excerpt(row.title, 160)
+    ):
+        return ""
+    return description
+
+
+def latest_source_label(row: Signal) -> str:
+    if row.source in LOCAL_NEWS_SOURCES:
+        return LOCAL_NEWS_SOURCES[row.source][0]
+    if row.source == "gdelt":
+        host = excerpt(source_host(row), 60)
+        return f"{host} via GDELT" if host else "GDELT"
+    if row.source == "community":
+        return "reviewed community submission"
+    return excerpt(row.source, 50) or "unspecified source"
+
+
+def latest_summary(rows: Sequence[Signal]) -> str:
+    live = [row for row in rows if not row.demo]
+    if not live:
+        return (
+            "**Summary:** Only synthetic records are shown; they say nothing about live conditions."
+        )
+
+    reports = [row for row in live if row.source != "open-meteo"]
+    themes: dict[str, dict[tuple[bool, str], str]] = {}
+    details: list[str] = []
+    for row in reports:
+        description = stored_excerpt(row)
+        label = latest_source_label(row)
+        terms = headline_topics(row) | tokens(description)
+        for theme, keywords in LATEST_THEMES.items():
+            if terms & keywords:
+                themes.setdefault(theme, {}).setdefault(source_key(row), label)
+        if description and len(details) < 2:
+            details.append(f"{label}: “{description}”")
+
+    parts: list[str] = []
+    if themes:
+        ranked_themes = sorted(themes, key=lambda theme: -len(themes[theme]))[:3]
+        mentions = "; ".join(
+            f"{theme} ({', '.join(themes[theme].values())})" for theme in ranked_themes
+        )
+        parts.append(f"Reported topics include {mentions}.")
+    elif reports:
+        parts.append("The stored reports do not show a clear theme to summarize.")
+    if model := next((row for row in live if row.source == "open-meteo"), None):
+        prefix = "Separately, " if reports else ""
+        parts.append(f"{prefix}Open-Meteo provides weather model context.{weather_value(model)}")
+    if reports:
+        unverified = sum(row.status == "UNVERIFIED" for row in reports)
+        if unverified == len(reports):
+            parts.append("The reports shown are unverified.")
+        elif unverified:
+            parts.append(f"KITE marks {unverified} of the {len(reports)} reports as unverified.")
+        if any(row.source == "gdelt" or row.source in LOCAL_NEWS_SOURCES for row in reports):
+            parts.append(
+                "News and agency coverage here uses stored headlines and any available excerpts, not full articles."
+            )
+        if len({source_key(row) for row in reports}) > 1:
+            parts.append("These records do not independently confirm a shared incident.")
+    if details:
+        parts.append(f"Stored excerpts: {'; '.join(details)}")
+    return "**Summary:** " + " ".join(parts)
+
+
 @dataclass
 class SearchResult:
     text: str
@@ -612,9 +704,10 @@ class SearchResult:
     title: str = "Matching signals"
     notices: list[str] = field(default_factory=list)
     narrative: bool = False
+    summary: str = ""
 
     def answer(self) -> str:
-        return "\n\n".join([self.text, *self.notices])
+        return "\n\n".join(part for part in [self.text, self.summary, *self.notices] if part)
 
     def blocks(self) -> list[ChatBlock]:
         blocks: list[ChatBlock] = []
@@ -622,6 +715,8 @@ class SearchResult:
             blocks.append({"type": "markdown", "text": self.text})
         if self.rows:
             blocks.append(signals_block(self.title, self.rows))
+        if self.summary:
+            blocks.append({"type": "markdown", "text": self.summary})
         blocks.extend({"type": "notice", "text": notice} for notice in self.notices)
         return blocks
 
@@ -809,26 +904,22 @@ def signal_search(session: Session, question: str, demo: bool, raw: set[str]) ->
             narrative=overview or compare,
         )
     best = ranked[0][0]
-    rows = display_rows(
-        [
-            row
-            for coverage, _, row in ranked
-            if coverage == best or (compare and len(providers) > 1)
-        ],
-        compare=compare,
-    )
+    matches = [
+        row for coverage, _, row in ranked if coverage == best or (compare and len(providers) > 1)
+    ]
+    diversify = latest and not overview and not terms and not providers
+    rows = display_rows(matches, compare=compare or diversify)
+    if diversify and not compare:
+        shown = {row.id for row in rows}
+        rows = [row for row in matches if row.id in shown]
     perfect_ids = {row.id for coverage, _, row in ranked if coverage == len(terms)}
     if any(row.id not in perfect_ids for row in rows):
         notices.append("These results match only some of your search terms.")
-    if window.label and not (compare or overview):
-        notices.append(
-            f"Stored timestamp window: {window.label}. Timestamps need not be incident times."
-        )
     if compare or overview:
         result = evidence_result(rows, title, scope=scope, compare=compare)
         result.notices[:0] = notices
         return result
-    detail = len(rows) == 1 or bool(raw & {"detail", "details"})
+    detail = not latest and (len(rows) == 1 or bool(raw & {"detail", "details"}))
     heading = (
         "Most recent incident-related signals"
         if incident and not terms and not providers
@@ -839,11 +930,17 @@ def signal_search(session: Session, question: str, demo: bool, raw: set[str]) ->
         + (" (partial keyword matches)" if best < len(terms) else "")
         + ":"
     )
+    lines = [
+        f"- {signal_summary(row, detail=detail, source_time=bool(window.label))}" for row in rows
+    ]
+    if latest:
+        notices.extend(evidence_notices(rows))
     return SearchResult(
-        "\n".join([heading, *(f"- {signal_summary(row, detail=detail)}" for row in rows)]),
+        "\n".join([heading, *lines]),
         rows,
         title,
         notices,
+        summary=latest_summary(rows) if latest else "",
     )
 
 
@@ -968,7 +1065,11 @@ def answer_chat(
             result.notices.insert(0, "Select one signal to look for related records around it.")
         add_search(result)
     if not sections:
-        if raw & SOURCE_WORDS and not (compare or related or limitations):
+        latest_records = bool(
+            raw & LATEST_WORDS
+            and raw & (INCIDENT_WORDS | {"signal", "signals", "report", "reports"})
+        )
+        if raw & SOURCE_WORDS and not (compare or related or limitations or latest_records):
             catalog = [row for row in sources() if demo or not row.demo]
             remainder, aliases = split_aliases(" ".join(words(question)), SOURCE_ALIASES)
             scoped = [
